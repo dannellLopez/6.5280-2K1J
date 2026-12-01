@@ -63,7 +63,7 @@ python -m cloudpac.client --host <SERVER_IP> --headless --replay traces/example.
 pytest
 ```
 
-Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source stub|mame`,
+Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source stub|mame|mgba`,
 `--rom-dir roms`, `--deadline-ms`. Client flags: `--scale`, `--headless`, `--duration`,
 `--replay`, `--random-inputs`, `--record`, `--screenshot`.
 
@@ -91,3 +91,36 @@ Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source st
 - `cloudpac/ui.py` — button layout and press/release rules, with no pygame import.
 - `cloudpac/server.py` / `cloudpac/client.py` — as described above; one independent game session per client connection. The client draws the catalog; it does not hardcode four directions.
 - `cloudpac/play.py` — start a local server process and a client process against it.
+
+## Headless GBA emulation
+
+The `mgba` source uses the `emulayer` Python package and a small native mGBA
+worker subprocess. It supports immutable branching states, RGB frames, canonical
+promotion, and checkpoints. Networking and playback pacing remain in cloudpac.
+
+On Debian/Ubuntu, install `build-essential libmgba-dev`, then run `make`.
+Alternatively install CMake, curl, make and a C compiler and run
+`sh tools/build_mgba.sh` to build pinned mGBA 0.10.5 headlessly under `build/`.
+On macOS the same script works; with a working Homebrew mGBA library you can
+instead use `make MGBA_PREFIX=/opt/homebrew`.
+
+```bash
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60
+# No window: run the complete server/client path for five seconds
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 --headless --duration 5 --random-inputs
+pytest
+```
+
+The default source is still the ROM-free stub. mGBA advertises ten held buttons
+with simultaneous input support. Each server tick advances one native GBA frame;
+`--fps` controls server pacing, not the emulator's internal hardware clock.
+The original test ROM displays button bits and a movable square; A/B change its
+color. Initial boot takes several frames before gameplay pixels appear.
+
+`MgbaFrameSource.snapshot()` returns an immutable `State`; `restore(state)`
+switches the adapter's current state back to it. The next step branches from that
+snapshot, so speculative exploration can roll back without files or copying.
+See [the emulayer API](docs/emulayer.md) for direct branching and checkpoint use.
+Emulator integration tests skip when the worker has not been built; the existing
+stub tests do not require mGBA. Generated libraries, workers, and images stay in
+ignored `build/`; only the original homebrew ROM fixture is committed.

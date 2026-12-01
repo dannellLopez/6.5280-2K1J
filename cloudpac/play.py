@@ -110,7 +110,8 @@ def main() -> None:
     p.add_argument("--record", help="write the buttons the client sends")
     p.add_argument("--screenshot", help="headless: save the last frame to this PNG")
     p.add_argument("--seed", type=int, default=None)
-    p.add_argument("--source", choices=["stub", "mame"], default=None)
+    p.add_argument("--source", choices=["stub", "mame", "mgba"], default=None)
+    p.add_argument("--rom", help="GBA ROM path for --source mgba")
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=int, default=None)
     p.add_argument("-v", "--verbose", action="store_true")
@@ -139,6 +140,8 @@ def main() -> None:
     server_args: list[str] = []
     if args.source:
         server_args += ["--source", args.source]
+    if args.rom:
+        server_args += ["--rom", args.rom]
     if args.fps is not None:
         server_args += ["--fps", str(args.fps)]
     if args.quality is not None:

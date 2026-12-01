@@ -9,11 +9,15 @@ def make_source(name: str, **kwargs) -> FrameSource:
         from .stub_pacman import StubPacman
 
         return StubPacman(**kwargs)
+    if name == "mgba":
+        from .mgba import MgbaFrameSource
+
+        return MgbaFrameSource(**kwargs)
     if name == "mame":
         from .mame import MameFrameSource
 
         return MameFrameSource(**kwargs)
-    raise ValueError(f"unknown frame source {name!r}; available: stub, mame")
+    raise ValueError(f"unknown frame source {name!r}; available: stub, mame, mgba")
 
 
 __all__ = ["FrameSource", "make_source"]

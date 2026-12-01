@@ -161,7 +161,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="0.0.0.0", help="interface to bind (default: all)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p.add_argument("--source", default="stub", choices=["stub", "mame"], help="frame source")
+    p.add_argument("--source", default="stub", choices=["stub", "mame", "mgba"], help="frame source")
+    p.add_argument("--rom", help="GBA ROM path for --source mgba")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--quality", type=int, default=80, help="JPEG quality 1-95")
@@ -171,12 +172,12 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     try:
-        make_source(args.source, rom_dir=args.rom_dir).close()
-    except NotImplementedError as exc:
+        make_source(args.source, rom_dir=args.rom_dir, rom=args.rom).close()
+    except (NotImplementedError, ValueError, OSError) as exc:
         raise SystemExit(str(exc))
 
     server = StreamServer(
-        lambda: make_source(args.source, rom_dir=args.rom_dir),
+        lambda: make_source(args.source, rom_dir=args.rom_dir, rom=args.rom),
         host=args.host, port=args.port, fps=args.fps, quality=args.quality,
         deadline_ms=args.deadline_ms, game_name=f"pacman/{args.source}",
     )  # fmt: skip
