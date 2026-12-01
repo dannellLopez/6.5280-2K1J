@@ -67,6 +67,37 @@ Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source st
 `--rom-dir roms`, `--deadline-ms`. Client flags: `--scale`, `--headless`, `--duration`,
 `--replay`, `--random-inputs`, `--record`, `--screenshot`.
 
+## Shared cloud server
+
+A GCP VM runs the server so we can measure real network RTTs.
+
+- **Host:** `136.70.204.5` (static IP, port `5280`), VM `cloudpac-east` in `us-east4-a`, GCP project `cloudpac-65280-kp`.
+- **Source:** `mgba` with `tests/fixtures/test.gba` at 60 fps, run as the `cloudpac` systemd service.
+- **Connect:**
+
+```bash
+python -m cloudpac.client --host 136.70.204.5 --windowed   # --windowed avoids the MacBook notch
+```
+
+- **Firewall:** the rule `allow-cloudpac` only admits listed IPs. Ask the project owner to add yours.
+- **Access:** SSH needs a Google account with Compute Instance Admin on the project.
+
+```bash
+gcloud config set project cloudpac-65280-kp
+gcloud compute ssh cloudpac-east --zone=us-east4-a
+```
+
+Deploy new server code on the VM (the repo lives in `~/cloudpac`):
+
+```bash
+cd ~/cloudpac && git pull && sudo systemctl restart cloudpac
+systemctl status cloudpac        # journalctl -u cloudpac -f for logs
+```
+
+The server has no authentication. Don't expose it beyond the firewall list. The VM costs
+about $0.07/hr; stop it with `gcloud compute instances stop cloudpac-east --zone=us-east4-a`
+if it won't be used for a while (the IP stays reserved). I think its fine to keep it running, I set a spend limit on my account so might just be easier. 
+
 ## Current Architecture
 
 ```

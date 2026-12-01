@@ -307,7 +307,11 @@ def run_gui(args: argparse.Namespace) -> dict:
     info = pygame.display.Info()
     desk_w = info.current_w if info.current_w and info.current_w > 1 else 1280
     desk_h = info.current_h if info.current_h and info.current_h > 1 else 800
-    screen = pygame.display.set_mode((desk_w, desk_h), pygame.FULLSCREEN)
+    if args.windowed:
+        # leave room for the menu bar / notch and the dock
+        screen = pygame.display.set_mode((int(desk_w * 0.9), int(desk_h * 0.8)))
+    else:
+        screen = pygame.display.set_mode((desk_w, desk_h), pygame.FULLSCREEN)
     screen_w, screen_h = screen.get_size()
     btn_h = max(56, min(120, screen_h // 8))
     font = pygame.font.SysFont("segoeui", max(18, int(btn_h * 0.36)))
@@ -413,6 +417,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1", help="server address (IP or hostname)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--windowed", action="store_true",
+                   help="use a normal window instead of fullscreen (avoids the MacBook notch)")
     p.add_argument("--scale", type=int, default=3, help="unused; the window fills the device")
     p.add_argument("--headless", action="store_true", help="no window; print stats (for testing)")
     p.add_argument("--duration", type=float, default=None, help="stop after this many seconds (headless default: 10)")
