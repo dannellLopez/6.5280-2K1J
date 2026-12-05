@@ -18,8 +18,11 @@ Message types
               keeps the set with the highest seq.
               seq:u32  client_ts:f64  count:u16  ids:u16[count]
     FRAME     server -> client: FrameHeader + encoded image bytes
-    FEEDBACK  client -> server: periodic receive statistics (input for future
-              adaptive pacing / bitrate control)
+    FEEDBACK  client -> server: periodic receive statistics (input for
+              server-side netmon + future adaptive pacing / bitrate).
+              Payload: last_tick:u32 frames:u32 bytes:u64 interval_ms:u32
+              [echo_server_ts:f64]. The optional echo is the server_ts of the
+              latest displayed frame so the server can estimate RTT.
     BYE       either direction, empty payload.
 
 FRAME header fields map onto the spec's "frames tagged with the starting game
@@ -57,6 +60,7 @@ _MSG = struct.Struct("!BI")
 _INPUT_HEAD = struct.Struct("!IdH")  # seq, client_ts, count; ids follow, trailing bytes ignored
 _FRAME = struct.Struct("!IIIdIBB")
 _FEEDBACK = struct.Struct("!IIQI")
+_FEEDBACK_ECHO = struct.Struct("!d")  # optional trailing echo_server_ts
 
 MAX_PAYLOAD = 16 * 1024 * 1024
 
@@ -82,6 +86,7 @@ class Feedback:
     frames_received: int
     bytes_received: int
     interval_ms: int
+    echo_server_ts: float = 0.0
 
 
 def pack_message(msg_type: int, payload: bytes = b"") -> bytes:
@@ -145,8 +150,18 @@ def unpack_frame(payload: bytes) -> tuple[FrameHeader, bytes]:
 
 
 def pack_feedback(fb: Feedback) -> bytes:
-    return pack_message(MSG_FEEDBACK, _FEEDBACK.pack(fb.last_tick, fb.frames_received, fb.bytes_received, fb.interval_ms))
+    payload = _FEEDBACK.pack(fb.last_tick, fb.frames_received, fb.bytes_received, fb.interval_ms)
+    if fb.echo_server_ts > 0.0:
+        payload += _FEEDBACK_ECHO.pack(float(fb.echo_server_ts))
+    return pack_message(MSG_FEEDBACK, payload)
 
 
 def unpack_feedback(payload: bytes) -> Feedback:
-    return Feedback(*_FEEDBACK.unpack(payload))
+    """Parse FEEDBACK. Extra trailing bytes beyond the known layout are ignored."""
+    if len(payload) < _FEEDBACK.size:
+        raise ValueError("short FEEDBACK payload")
+    last_tick, frames_received, bytes_received, interval_ms = _FEEDBACK.unpack_from(payload)
+    echo = 0.0
+    if len(payload) >= _FEEDBACK.size + _FEEDBACK_ECHO.size:
+        (echo,) = _FEEDBACK_ECHO.unpack_from(payload, _FEEDBACK.size)
+    return Feedback(last_tick, frames_received, bytes_received, interval_ms, float(echo))

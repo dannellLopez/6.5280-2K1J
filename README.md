@@ -33,6 +33,13 @@ advertises. Pac-Man advertises four: Up, Down, Left, Right. Click a button, or
 use its keys (arrows or WASD). Esc quits. A different game can advertise a
 different number of buttons; the client builds the bar from that catalog.
 
+Press **\`** (backtick) to toggle the Overwatch-style netgraph (live values +
+sparklines). Keys **1–6** toggle FPS / NET / LAT / JIT / CPU / MEM while it is
+visible. (F3 also works; on macOS Mission Control often eats F3, so prefer
+backtick.) LAT is input→frame latency and stays `--` until you press a control.
+Units auto-scale (kb/s vs Mb/s). Overlay is client-side only — not baked into
+the JPEG stream.
+
 The server address is the only thing you change to play against a remote
 machine. Open TCP port `5280` in the server's firewall / cloud security group.
 
@@ -104,12 +111,16 @@ if it won't be used for a while (the IP stays reserved). I think its fine to kee
  client machine                                     server machine
 ┌────────────────────────┐  INPUT (seq, button ids) ┌──────────────────────────────┐
 │ buttons / keys / replay│ ───────────────────────▶│ session: latest button set  │
-│                        │   FEEDBACK (rx stats)   │   │                          │
-│ decode JPEG, display   │ ───────────────────────▶│   ▼                          │
+│ HUD (local metrics)    │   FEEDBACK (+ echo ts)  │ netmon: RTT / bw / loss /   │
+│ decode JPEG, display   │ ───────────────────────▶│   queue occupancy           │
 │ measure input→frame ms │◀─────────────────────── │ FrameSource.step → render    │
 └────────────────────────┘   FRAME (tags + JPEG)   │   → JPEG encode → send/drop  │
                                                    └──────────────────────────────┘
 ```
+
+Server netmon (`cloudpac/netmon.py`) updates on each FEEDBACK: RTT from echoed
+`server_ts`, downlink/uplink kb/s, loss vs frames sent in the interval, and
+TCP write-buffer occupancy vs `MAX_BACKLOG_BYTES`. Logged as `netmon ...`.
 
 
 ### Codebase layout for Cloudpac

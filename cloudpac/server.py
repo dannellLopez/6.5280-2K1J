@@ -33,6 +33,7 @@ from .protocol import (
     unpack_hello,
     unpack_input,
 )
+from .netmon import NetworkMonitor
 from .sources import FrameSource, make_source
 
 log = logging.getLogger("cloudpac.server")
@@ -109,6 +110,7 @@ class StreamServer:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         state = {"held": frozenset(), "seq": 0, "bye": False}
+        netmon = NetworkMonitor(MAX_BACKLOG_BYTES)
 
         async def read_loop() -> None:
             while True:
@@ -120,7 +122,15 @@ class StreamServer:
                         state["held"] = normalize_held(catalog.mode, valid, ids)
                 elif msg_type == MSG_FEEDBACK:
                     fb = unpack_feedback(payload)
-                    log.debug("feedback: %s", fb)
+                    s = netmon.on_feedback(fb).summary()
+                    log.info(
+                        "netmon rtt_ms=%s bw_down_kbps=%s bw_up_kbps=%s loss_pct=%s queue=%.0f%%",
+                        s["rtt_ms"],
+                        s["bw_down_kbps"],
+                        s["bw_up_kbps"],
+                        s["loss_pct"],
+                        100.0 * netmon.queue_occupancy,
+                    )
                 elif msg_type == MSG_BYE:
                     state["bye"] = True
                     return
@@ -128,28 +138,39 @@ class StreamServer:
         reader_task = asyncio.create_task(read_loop())
         dt = 1.0 / self.fps
         next_t = time.monotonic()
-        sent = dropped = 0
         last_report = time.monotonic()
         try:
             while not reader_task.done():
                 source.step(state["held"])
-                if writer.transport.get_write_buffer_size() > MAX_BACKLOG_BYTES:
-                    dropped += 1
+                queued = writer.transport.get_write_buffer_size()
+                netmon.note_queue(queued)
+                if queued > MAX_BACKLOG_BYTES:
+                    netmon.note_frame_dropped()
                 else:
                     image = encode_frame(source.render(), self.quality)
                     header = FrameHeader(
                         tick=source.tick, base_tick=source.tick, input_seq=state["seq"],
                         server_ts=time.time(), deadline_ms=self.deadline_ms,
                     )  # fmt: skip
-                    writer.write(pack_frame(header, image))
-                    sent += 1
+                    frame = pack_frame(header, image)
+                    writer.write(frame)
+                    netmon.note_frame_sent(len(frame))
                 next_t += dt
                 now = time.monotonic()
                 if next_t < now - 5 * dt:
                     next_t = now
                 await asyncio.sleep(max(0.0, next_t - now))
                 if now - last_report > 5:
-                    log.info("sent=%d dropped=%d tick=%d", sent, dropped, source.tick)
+                    s = netmon.sample().summary()
+                    log.info(
+                        "sent=%d dropped_queue=%d tick=%d rtt_ms=%s loss_pct=%s queue=%.0f%%",
+                        netmon.frames_sent_total,
+                        netmon.frames_dropped_queue,
+                        source.tick,
+                        s["rtt_ms"],
+                        s["loss_pct"],
+                        100.0 * netmon.queue_occupancy,
+                    )
                     last_report = now
         finally:
             reader_task.cancel()

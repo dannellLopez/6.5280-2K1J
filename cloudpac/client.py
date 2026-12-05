@@ -42,6 +42,7 @@ from .protocol import (
     unpack_frame,
     unpack_hello,
 )
+from .hud import Telemetry, draw_hud
 from .replay import load_trace, save_trace
 from .ui import ControlState, key_index, layout_window
 
@@ -95,6 +96,7 @@ class StreamClient:
         self.controls = Controls("select_one", ())
         self.latest: tuple[FrameHeader, np.ndarray] | None = None
         self.stats = Stats()
+        self.telemetry = Telemetry()
         self.recorded_inputs: list[tuple[float, tuple[int, ...]]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -113,15 +115,24 @@ class StreamClient:
                 asyncio.open_connection(self.host, self.port), timeout
             )
         except (OSError, asyncio.TimeoutError) as exc:
+            why = str(exc) or type(exc).__name__
             raise ConnectionError(
-                f"could not connect to {self.host}:{self.port} ({exc}). Is the server running, "
-                "and is the port open in its firewall / security group?"
+                f"could not connect to {self.host}:{self.port} ({why}). "
+                "Is the server running, and is the port open in its firewall / security group?"
             ) from exc
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._writer.write(pack_hello(client="cloudpac-client"))
-        msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
+        try:
+            await self._writer.drain()
+            msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
+        except (OSError, asyncio.TimeoutError) as exc:
+            why = str(exc) or type(exc).__name__
+            raise ConnectionError(
+                f"connected to {self.host}:{self.port} but got no HELLO ({why}). "
+                "The server may be hung — restart cloudpac on the VM."
+            ) from exc
         if msg_type != MSG_HELLO:
             raise ConnectionError("server did not send HELLO")
         self.params = unpack_hello(payload)
@@ -134,6 +145,7 @@ class StreamClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise ConnectionError(f"server HELLO has no usable controls catalog ({exc})") from exc
         self.stats = Stats()
+        self.telemetry = Telemetry()
         self._t0 = time.monotonic()
         return self.params
 
@@ -166,6 +178,7 @@ class StreamClient:
             return
         rgb = decode_frame(image)
         self.latest = (header, rgb)
+        self.telemetry.note_frame(now)
         with self._lock:
             done = [s for s in self._pending if s <= header.input_seq]
             for s in done:
@@ -177,8 +190,13 @@ class StreamClient:
             await asyncio.sleep(interval)
             now = time.monotonic()
             tick = self.latest[0].tick if self.latest else 0
+            echo_ts = self.latest[0].server_ts if self.latest else 0.0
             fb = Feedback(
-                tick, self.stats.frames - last_frames, self.stats.bytes - last_bytes, int((now - last_t) * 1000)
+                tick,
+                self.stats.frames - last_frames,
+                self.stats.bytes - last_bytes,
+                int((now - last_t) * 1000),
+                echo_server_ts=echo_ts,
             )
             last_frames, last_bytes, last_t = self.stats.frames, self.stats.bytes, now
             assert self._writer is not None
@@ -299,7 +317,8 @@ def run_gui(args: argparse.Namespace) -> dict:
     if not ready.wait(timeout=20):
         raise SystemExit(f"timed out connecting to {args.host}:{args.port}")
     if error:
-        raise SystemExit(str(error[0]))
+        exc = error[0]
+        raise SystemExit(str(exc) or f"{type(exc).__name__}: connection failed")
 
     src_w, src_h = client.params["width"], client.params["height"]
     pygame.init()
@@ -317,6 +336,8 @@ def run_gui(args: argparse.Namespace) -> dict:
     font = pygame.font.SysFont("segoeui", max(18, int(btn_h * 0.36)))
     small = pygame.font.SysFont("segoeui", max(16, int(btn_h * 0.22)))
     hint_font = pygame.font.SysFont("segoeui", max(13, int(btn_h * 0.2)))
+    # Fixed monospace HUD font — independent of button chrome sizing.
+    hud_font = pygame.font.SysFont("menlo,consolas,courier", 14)
     text_widths = [font.size(button.label)[0] for button in client.controls.buttons]
     layout = layout_window(
         client.controls.buttons, text_widths, src_w, src_h,
@@ -339,6 +360,17 @@ def run_gui(args: argparse.Namespace) -> dict:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     running = False
+                elif event.type == pygame.KEYDOWN and not getattr(event, "repeat", False):
+                    # Backtick cycles HUD. F3 often stolen by macOS Mission Control.
+                    if event.key in (pygame.K_BACKQUOTE, pygame.K_F3):
+                        client.telemetry.cycle_mode()
+                        continue
+                    if client.telemetry.visible and pygame.K_1 <= event.key <= pygame.K_6:
+                        client.telemetry.toggle_metric(event.key - pygame.K_1)
+                        continue
+                    button_id = keys.get(pygame.key.name(event.key))
+                    if button_id is not None:
+                        _emit(client, state.key_down(button_id))
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     for button in placed:
                         if button.contains(*event.pos):
@@ -349,10 +381,6 @@ def run_gui(args: argparse.Namespace) -> dict:
                     if grabbed is not None:
                         _emit(client, state.pointer_up(grabbed))
                         grabbed = None
-                elif event.type == pygame.KEYDOWN and not getattr(event, "repeat", False):
-                    button_id = keys.get(pygame.key.name(event.key))
-                    if button_id is not None:
-                        _emit(client, state.key_down(button_id))
                 elif event.type == pygame.KEYUP:
                     button_id = keys.get(pygame.key.name(event.key))
                     if button_id is not None:
@@ -393,12 +421,24 @@ def run_gui(args: argparse.Namespace) -> dict:
                 if hint:
                     hint_surf = hint_font.render(hint, True, _HINT_ON if active else _HINT)
                     screen.blit(hint_surf, hint_surf.get_rect(bottomright=(rect.right - 8, rect.bottom - 5)))
-            elapsed = max(time.monotonic() - client.stats.started, 1e-9)
-            fps = client.stats.frames / elapsed
-            lat = client.stats.latencies_ms
-            lat_s = f"{lat[-1]:.0f} ms" if lat else "--"
-            status = small.render(f"{fps:.0f} fps    input->frame {lat_s}", True, _STATUS)
-            screen.blit(status, (20, layout.height - small.get_height() - 14))
+            display_fps = clock.get_fps()
+            client.telemetry.maybe_sample(
+                frames=client.stats.frames,
+                nbytes=client.stats.bytes,
+                latencies_ms=client.stats.latencies_ms,
+                display_fps=display_fps,
+            )
+            # Keep chrome clean: metrics live only in the overlay. Hint when hidden.
+            if not client.telemetry.visible:
+                hint = small.render("` netgraph", True, _HINT)
+                screen.blit(hint, (20, layout.height - small.get_height() - 14))
+            draw_hud(
+                pygame,
+                screen,
+                client.telemetry,
+                view_rect=(layout.view_x, layout.view_y, layout.view_w, layout.view_h),
+                font=hud_font,
+            )
             pygame.display.flip()
             clock.tick(60)
     finally:
