@@ -4,6 +4,7 @@ frame and streams it to the connected client; applies the client's inputs.
 Each client connection gets its own independent game session.
 
     python -m cloudpac.server --host 0.0.0.0 --port 5280 --source stub
+    python -m cloudpac.server --source mgba --rom roms/pacman.gba --scheduler minimal
 """
 
 from __future__ import annotations
@@ -14,11 +15,13 @@ import contextlib
 import logging
 import socket
 import time
+from pathlib import Path
 from typing import Callable
 
 from . import DEFAULT_PORT
 from .codec import encode_frame
 from .controls import normalize_held
+from .netmon import NetworkMonitor
 from .protocol import (
     MSG_BYE,
     MSG_FEEDBACK,
@@ -33,13 +36,13 @@ from .protocol import (
     unpack_hello,
     unpack_input,
 )
-from .netmon import NetworkMonitor
+from .scheduler import FrameScheduler
 from .sources import FrameSource, make_source
 
 log = logging.getLogger("cloudpac.server")
 
 # If this many bytes are still queued to the client, skip sending the new frame
-# rather than letting latency build up. A stand-in for the spec's scheduler.
+# rather than letting latency build up.
 MAX_BACKLOG_BYTES = 256 * 1024
 
 
@@ -53,17 +56,26 @@ class StreamServer:
         quality: int = 80,
         deadline_ms: int = 100,
         game_name: str = "pacman",
+        scheduler: str = "minimal",
     ) -> None:
         self.source_factory = source_factory
         self.host, self.port = host, port
         self.fps, self.quality, self.deadline_ms = fps, quality, deadline_ms
         self.game_name = game_name
+        self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
         self.port = self._server.sockets[0].getsockname()[1]
-        log.info("listening on %s:%d (source factory=%s, %d fps)", self.host, self.port, self.game_name, self.fps)
+        log.info(
+            "listening on %s:%d (game=%s, %d fps, scheduler=%s)",
+            self.host,
+            self.port,
+            self.game_name,
+            self.fps,
+            self.scheduler_mode,
+        )
 
     async def serve_forever(self) -> None:
         assert self._server is not None
@@ -111,6 +123,11 @@ class StreamServer:
         valid = {button.id for button in catalog.buttons}
         state = {"held": frozenset(), "seq": 0, "bye": False}
         netmon = NetworkMonitor(MAX_BACKLOG_BYTES)
+        scheduler = FrameScheduler(
+            base_quality=self.quality,
+            base_deadline_ms=self.deadline_ms,
+            enabled=self.scheduler_mode == "minimal",
+        )
 
         async def read_loop() -> None:
             while True:
@@ -144,14 +161,18 @@ class StreamServer:
                 source.step(state["held"])
                 queued = writer.transport.get_write_buffer_size()
                 netmon.note_queue(queued)
-                if queued > MAX_BACKLOG_BYTES:
+                decision = scheduler.decide(netmon)
+                if not decision.send:
                     netmon.note_frame_dropped()
                 else:
-                    image = encode_frame(source.render(), self.quality)
+                    image = encode_frame(source.render(), decision.quality)
                     header = FrameHeader(
-                        tick=source.tick, base_tick=source.tick, input_seq=state["seq"],
-                        server_ts=time.time(), deadline_ms=self.deadline_ms,
-                    )  # fmt: skip
+                        tick=source.tick,
+                        base_tick=source.tick,
+                        input_seq=state["seq"],
+                        server_ts=time.time(),
+                        deadline_ms=decision.deadline_ms,
+                    )
                     frame = pack_frame(header, image)
                     writer.write(frame)
                     netmon.note_frame_sent(len(frame))
@@ -162,14 +183,16 @@ class StreamServer:
                 await asyncio.sleep(max(0.0, next_t - now))
                 if now - last_report > 5:
                     s = netmon.sample().summary()
+                    sch = scheduler.summary()
                     log.info(
-                        "sent=%d dropped_queue=%d tick=%d rtt_ms=%s loss_pct=%s queue=%.0f%%",
+                        "sent=%d skipped=%d tick=%d rtt_ms=%s loss_pct=%s queue=%.0f%% scheduler=%s",
                         netmon.frames_sent_total,
-                        netmon.frames_dropped_queue,
+                        sch["skipped"],
                         source.tick,
                         s["rtt_ms"],
                         s["loss_pct"],
                         100.0 * netmon.queue_occupancy,
+                        self.scheduler_mode,
                     )
                     last_report = now
         finally:
@@ -178,16 +201,28 @@ class StreamServer:
                 await reader_task
 
 
+def _game_name(source: str, rom: str | None) -> str:
+    if source == "mgba" and rom:
+        return f"mgba/{Path(rom).stem}"
+    return f"pacman/{source}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="0.0.0.0", help="interface to bind (default: all)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--source", default="stub", choices=["stub", "mame", "mgba"], help="frame source")
-    p.add_argument("--rom", help="GBA ROM path for --source mgba")
+    p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--quality", type=int, default=80, help="JPEG quality 1-95")
-    p.add_argument("--deadline-ms", type=int, default=100, help="display deadline tag put on each frame")
+    p.add_argument("--quality", type=int, default=80, help="base JPEG quality 1-95 (scheduler may lower it)")
+    p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
+    p.add_argument(
+        "--scheduler",
+        choices=["off", "minimal"],
+        default="minimal",
+        help="frame scheduler: off=fixed quality/deadline+queue drop; minimal=netmon-aware quality/deadline/skip",
+    )
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -199,9 +234,14 @@ def main() -> None:
 
     server = StreamServer(
         lambda: make_source(args.source, rom_dir=args.rom_dir, rom=args.rom),
-        host=args.host, port=args.port, fps=args.fps, quality=args.quality,
-        deadline_ms=args.deadline_ms, game_name=f"pacman/{args.source}",
-    )  # fmt: skip
+        host=args.host,
+        port=args.port,
+        fps=args.fps,
+        quality=args.quality,
+        deadline_ms=args.deadline_ms,
+        game_name=_game_name(args.source, args.rom),
+        scheduler=args.scheduler,
+    )
 
     async def run() -> None:
         await server.start()

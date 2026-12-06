@@ -2,8 +2,9 @@
 
 A server hosts a game (simplified to pacman), captures a frame every tick, encodes it and
 streams it over the network. A thin client on the player's machine displays the
-frames and sends button presses back. We aim to also implement speculative rendering, deadline-aware
-frame scheduling and adaptive pacing/bitrate are **not** implemented yet.
+frames and sends button presses back. A **minimal** deadline/network-aware frame
+scheduler can lower JPEG quality and skip sends under congestion (`--scheduler minimal`).
+Speculative rendering and richer adaptive pacing are still future work.
 
 ![stub frame](docs/stub-frame.png)
 
@@ -71,8 +72,17 @@ pytest
 ```
 
 Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source stub|mame|mgba`,
-`--rom-dir roms`, `--deadline-ms`. Client flags: `--scale`, `--headless`, `--duration`,
-`--replay`, `--random-inputs`, `--record`, `--screenshot`.
+`--rom` / `--rom-dir`, `--deadline-ms`, `--scheduler off|minimal` (default `minimal`:
+netmon-aware quality / deadline / skip). Client flags: `--scale`, `--headless`,
+`--duration`, `--replay`, `--random-inputs`, `--record`, `--screenshot`.
+
+Swap games by changing the ROM only — controls come from HELLO:
+
+```bash
+python -m cloudpac.play --source mgba --rom roms/game-a.gba --scheduler minimal
+python -m cloudpac.play --source mgba --rom roms/game-b.gba --scheduler off
+```
+
 
 ## Shared cloud server
 

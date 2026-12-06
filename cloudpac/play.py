@@ -114,6 +114,8 @@ def main() -> None:
     p.add_argument("--rom", help="GBA ROM path for --source mgba")
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=int, default=None)
+    p.add_argument("--scheduler", choices=["off", "minimal"], default=None,
+                   help="pass through to the server frame scheduler")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
@@ -146,6 +148,8 @@ def main() -> None:
         server_args += ["--fps", str(args.fps)]
     if args.quality is not None:
         server_args += ["--quality", str(args.quality)]
+    if args.scheduler is not None:
+        server_args += ["--scheduler", args.scheduler]
     if args.verbose:
         server_args.append("-v")
 
