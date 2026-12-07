@@ -17,7 +17,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # numpy, Pillow, pygame, pytest
 ```
 
-**Server** (machine that hosts the game; works with no ROM and no emulator):
+**Server**
 
 ```bash
 python -m cloudpac.server --host 0.0.0.0 --port 5280
@@ -30,33 +30,19 @@ python -m cloudpac.client --host <SERVER_IP_OR_HOSTNAME> --port 5280
 ```
 
 The window shows the streamed frames and one button for each control the server
-advertises. Pac-Man advertises four: Up, Down, Left, Right. Click a button, or
-use its keys (arrows or WASD). Esc quits. A different game can advertise a
-different number of buttons; the client builds the bar from that catalog.
+advertises.
 
-Press **\`** (backtick) to toggle the Overwatch-style netgraph (live values +
+Press **\`** (backtick) to toggle the netgraph (live values +
 sparklines). Keys **1–6** toggle FPS / NET / LAT / JIT / CPU / MEM while it is
-visible. (F3 also works; on macOS Mission Control often eats F3, so prefer
-backtick.) LAT is input→frame latency and stays `--` until you press a control.
-Units auto-scale (kb/s vs Mb/s). Overlay is client-side only — not baked into
-the JPEG stream.
+visible. LAT is input→frame latency.
 
-The server address is the only thing you change to play against a remote
-machine. Open TCP port `5280` in the server's firewall / cloud security group.
-
-**Both on this machine** (a server process and a client process):
+Can use
 
 ```bash
 python -m cloudpac.play
 ```
 
-Opens a fullscreen window on the device that the streamed frame as large as
-the screen allows, and the buttons in a strip across the bottom. Esc closes
-it and stops the local server. The same two processes with no window:
-
-```bash
-python -m cloudpac.play --headless --duration 5 --random-inputs
-```
+to test locally. This launches both the server and client processes.
 
 The client needs `numpy`, `Pillow` and `pygame`; the server only `numpy` and `Pillow`.
 
@@ -71,29 +57,47 @@ python -m cloudpac.client --host <SERVER_IP> --headless --replay traces/example.
 pytest
 ```
 
-Server flags: `--fps` (default 30), `--quality` (JPEG, default 80), `--source stub|mame|mgba`,
-`--rom` / `--rom-dir`, `--deadline-ms`, `--scheduler off|minimal` (default `minimal`:
-netmon-aware quality / deadline / skip). Client flags: `--scale`, `--headless`,
-`--duration`, `--replay`, `--random-inputs`, `--record`, `--screenshot`.
+## Play a GBA ROM
 
-Swap games by changing the ROM only — controls come from HELLO:
+Place your GBA ROM at `roms/game.gba`. Build the mGBA
+worker using the instructions under **Headless GBA emulation** below.
+Run these commands from the repository directory.
+
+**Server:**
 
 ```bash
-python -m cloudpac.play --source mgba --rom roms/game-a.gba --scheduler minimal
-python -m cloudpac.play --source mgba --rom roms/game-b.gba --scheduler off
+source .venv/bin/activate
+python -m cloudpac.server --host 0.0.0.0 --port 5280 \
+  --source mgba --rom roms/game.gba --fps 60
 ```
 
+**Client window:**
+
+```bash
+source .venv/bin/activate
+python -m cloudpac.client --host SERVER_IP --port 5280 --windowed
+```
+
+Replace `SERVER_IP` with the server's address (`127.0.0.1` if running on the
+same computer). Allow TCP port 5280 in the server's firewall.
+
+Controls follow [mGBA defaults](https://github.com/mgba-emu/mgba#controls):
+arrows = directions, X/Z = A/B, A/S = L/R, Enter = Start,
+Backspace = Select. Esc quits; backtick toggles network metrics.
+
+Keep the ROM on the server. Audio streaming is out of scope.
 
 ## Shared cloud server
 
 A GCP VM runs the server so we can measure real network RTTs.
 
-- **Host:** `136.70.204.5` (static IP, port `5280`), VM `cloudpac-east` in `us-east4-a`, GCP project `cloudpac-65280-kp`.
+- **Host:** `136.70.204.5:5280`, VM `cloudpac-east` in `us-east4-a`, GCP project `cloudpac-65280-kp`.
+- TODO: the source should play the pacman rom
 - **Source:** `mgba` with `tests/fixtures/test.gba` at 60 fps, run as the `cloudpac` systemd service.
 - **Connect:**
 
 ```bash
-python -m cloudpac.client --host 136.70.204.5 --windowed   # --windowed avoids the MacBook notch
+python -m cloudpac.client --host 136.70.204.5 --windowed
 ```
 
 - **Firewall:** the rule `allow-cloudpac` only admits listed IPs. Ask the project owner to add yours.
@@ -163,11 +167,8 @@ python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 --h
 pytest
 ```
 
-The default source is still the ROM-free stub. mGBA advertises ten held buttons
-with simultaneous input support. Each server tick advances one native GBA frame;
+Each server tick advances one native GBA frame;
 `--fps` controls server pacing, not the emulator's internal hardware clock.
-The original test ROM displays button bits and a movable square; A/B change its
-color. Initial boot takes several frames before gameplay pixels appear.
 
 `MgbaFrameSource.snapshot()` returns an immutable `State`; `restore(state)`
 switches the adapter's current state back to it. The next step branches from that

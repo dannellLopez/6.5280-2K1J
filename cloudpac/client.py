@@ -443,7 +443,9 @@ def run_gui(args: argparse.Namespace) -> dict:
             clock.tick(60)
     finally:
         if args.screenshot and screen is not None:
-            pygame.image.save(screen, args.screenshot)
+            from PIL import Image
+
+            Image.fromarray(pygame.surfarray.array3d(screen).transpose(1, 0, 2)).save(args.screenshot)
         pygame.quit()
         fut = asyncio.run_coroutine_threadsafe(client.close(), loop)
         with contextlib.suppress(Exception):

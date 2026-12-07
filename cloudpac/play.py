@@ -103,6 +103,7 @@ def run_pair(
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--headless", action="store_true", help="client prints stats instead of opening a window")
+    p.add_argument("--windowed", action="store_true", help="open the client in a window instead of fullscreen")
     p.add_argument("--duration", type=float, default=None, help="stop the client after this many seconds")
     p.add_argument("--scale", type=int, default=None, help="window zoom factor")
     p.add_argument("--random-inputs", action="store_true", help="press random buttons from the catalog")
@@ -122,6 +123,8 @@ def main() -> None:
     client_args: list[str] = []
     if args.headless:
         client_args.append("--headless")
+    if args.windowed:
+        client_args.append("--windowed")
     if args.duration is not None:
         client_args += ["--duration", str(args.duration)]
     if args.scale is not None:
