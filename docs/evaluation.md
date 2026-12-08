@@ -57,7 +57,9 @@ Omit `--windowed` for headless delivery tests. Headless runs report input-to-dec
 latency and **cannot measure experienced display latency**.
 
 Repeat with `--scheduler minimal`, using a different output directory and label.
-Later, add the speculative implementation as another mode. Compare modes using
+Compare against the speculative mode by adding `--speculative-branches 4` to
+the server command. Keep its branch count, ordering, and stream budget recorded.
+Compare modes using
 the same trace, network profile, ROM, frame rate, and machine configuration.
 Run one client at a time. Alternate mode order across repeated experiments.
 
@@ -211,18 +213,14 @@ References: [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html),
 [PRIO](https://man7.org/linux/man-pages/man8/tc-prio.8.html),
 [u32 filtering](https://man7.org/linux/man-pages/man8/tc-u32.8.html).
 
-## Deferred work
+## Remaining evaluation work
 
-1. Define speculative branch identity, input-to-tick mapping, and confirmation /
-   correction messages.
-2. Compute a bounded set of future input paths using spare compute and network
-   capacity; preserve authoritative frame priority and bound retained states.
-3. Cache predictions at the client, select on input, and fall back or correct
-   when predictions are invalid.
-4. Extend evaluation with useful prediction hits, correction rate/duration,
-   matched-reference image quality, and server compute/memory costs. Compare
-   fixed, adaptive, and speculative modes under identical conditions.
+1. Collect paired fixed, adaptive, and speculative results under verified network
+   profiles, including useful prediction hits and correction rate/duration.
+2. Add matched-reference image quality and comprehensive server compute/memory
+   measurements.
+3. Evaluate deeper prediction horizons and bound retained emulator state history.
 
-These steps are planned, not implemented by the evaluation tooling. This first
-version measures authoritative input/presentation latency, delivery, smoothness,
-and frame bandwidth; it does not claim a complete perceptual QoE model.
+The tooling measures authoritative and speculative presentation latency,
+delivery, smoothness, and frame bandwidth. It does not claim a complete
+perceptual QoE model.

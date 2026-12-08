@@ -78,3 +78,21 @@ def test_pacman_keys_map_onto_button_ids():
         PACMAN_CONTROLS.buttons, x=0, y=0, width=800, text_widths=[20, 20, 20, 20]
     )
     assert [button.hint() for button in placed] == ["W", "S", "A", "D"]
+
+
+def test_mgba_default_keys_do_not_conflict_with_movement():
+    from cloudpac.sources.mgba import MgbaFrameSource
+    from emulayer import Buttons
+
+    # The control catalog needs no running emulator.
+    controls = MgbaFrameSource.__new__(MgbaFrameSource).controls()
+    keys = key_index(controls)
+    assert keys['a'] == int(Buttons.L)
+    assert keys['s'] == int(Buttons.R)
+    assert keys['x'] == int(Buttons.A)
+    assert keys['z'] == int(Buttons.B)
+    assert keys['left'] == int(Buttons.LEFT)
+    assert keys['down'] == int(Buttons.DOWN)
+    assert keys['return'] == int(Buttons.START)
+    assert keys['backspace'] == int(Buttons.SELECT)
+    assert not {'w', 'd', 'q', 'e', 'space'} & keys.keys()

@@ -29,20 +29,20 @@ class MgbaFrameSource(FrameSource):
         return self._state.frame_index
 
     def controls(self) -> Controls:
-        # Arrows + WASD for the d-pad. Z/X = A/B (mGBA defaults). Q/E = L/R.
-        # Enter/return = Start; Space or Backspace = Select. key_index keeps the
-        # first claim on a key, so movement owns A/S before shoulders could.
+        # Intentionally match upstream mGBA defaults: X/Z = A/B, A/S = L/R.
+        # Do not add WASD aliases: A/S must remain available for the shoulders.
+        # https://github.com/mgba-emu/mgba#controls
         return Controls(HOLD_MANY, (
-            Button(int(Buttons.UP), "Up", ("up", "w")),
-            Button(int(Buttons.DOWN), "Down", ("down", "s")),
-            Button(int(Buttons.LEFT), "Left", ("left", "a")),
-            Button(int(Buttons.RIGHT), "Right", ("right", "d")),
-            Button(int(Buttons.A), "A", ("z",)),
-            Button(int(Buttons.B), "B", ("x",)),
-            Button(int(Buttons.L), "L", ("q",)),
-            Button(int(Buttons.R), "R", ("e",)),
+            Button(int(Buttons.UP), "Up", ("up",)),
+            Button(int(Buttons.DOWN), "Down", ("down",)),
+            Button(int(Buttons.LEFT), "Left", ("left",)),
+            Button(int(Buttons.RIGHT), "Right", ("right",)),
+            Button(int(Buttons.A), "A", ("x",)),
+            Button(int(Buttons.B), "B", ("z",)),
+            Button(int(Buttons.L), "L", ("a",)),
+            Button(int(Buttons.R), "R", ("s",)),
             Button(int(Buttons.START), "Start", ("return", "enter")),
-            Button(int(Buttons.SELECT), "Select", ("space", "backspace")),
+            Button(int(Buttons.SELECT), "Select", ("backspace",)),
         ))
 
     def reset(self) -> None:
