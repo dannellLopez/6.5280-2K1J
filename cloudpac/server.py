@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import DEFAULT_PORT
-from .codec import encode_frame
+from .codec import CODEC_ID, encode_frame
 from .controls import normalize_held
 from .netmon import NetworkMonitor
 from .protocol import (
@@ -107,7 +107,7 @@ class StreamServer:
             writer.write(
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
-                    fps=self.fps, codec="jpeg", controls=catalog.to_json(),
+                    fps=self.fps, codec=CODEC_ID, controls=catalog.to_json(),
                     input_status=True, scheduler=self.scheduler_mode, quality=self.quality,
                     rom_sha256=getattr(getattr(source, '_game', None), '_rom_hash', None),
                     worker_sha256=getattr(getattr(source, '_game', None), '_worker_hash', None),
@@ -233,7 +233,7 @@ def main() -> None:
     p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--quality", type=int, default=80, help="base JPEG quality 1-95 (scheduler may lower it)")
+    p.add_argument("--quality", type=int, default=80, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
     p.add_argument(
         "--scheduler",

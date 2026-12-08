@@ -1,6 +1,6 @@
 """Minimal deadline / network-aware frame scheduler.
 
-Uses NetworkMonitor samples to choose JPEG quality, a display deadline, and
+Uses NetworkMonitor samples to choose intra-frame quality, a display deadline, and
 whether to send or skip the current tick. No speculative branches yet — that
 is the next layer.
 """

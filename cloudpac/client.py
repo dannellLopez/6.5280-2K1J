@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import DEFAULT_PORT
-from .codec import decode_frame
+from .codec import CODEC_ID, decode_frame
 from .evaluation import Evaluation
 from .controls import Controls
 from .protocol import (
@@ -145,7 +145,7 @@ class StreamClient:
         self.params = unpack_hello(payload)
         if self.params.get("proto") != PROTO_VERSION:
             raise ConnectionError(f"protocol mismatch: server={self.params.get('proto')} client={PROTO_VERSION}")
-        if self.params.get("codec") != "jpeg":
+        if self.params.get("codec") != CODEC_ID:
             raise ConnectionError(f"unsupported codec {self.params.get('codec')!r}")
         try:
             self.controls = Controls.from_json(self.params["controls"])
