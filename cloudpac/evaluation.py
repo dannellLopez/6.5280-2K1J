@@ -34,6 +34,13 @@ def summarize(events):
             inputs[event['seq']] = {"time": event['t'], "status": 'unconfirmed'}
         elif kind == 'input_status' and event['seq'] in inputs:
             inputs[event['seq']]['status'] = event['status']
+        elif kind == 'preview_ready' or (kind == 'presented' and event.get('speculative')):
+            if kind == 'presented':
+                presented.append(event)
+            item = inputs.get(event['input_seq'])
+            if item is not None:
+                metric = 'preview_ready' if kind == 'preview_ready' else 'preview_presented'
+                item.setdefault(metric, max(0, (event['t'] - item['time']) * 1000))
         elif kind in ('decoded', 'presented'):
             if kind == 'decoded':
                 received.append(event)
@@ -58,6 +65,8 @@ def summarize(events):
         'inputs_applied_without_presentation': sum(i['status'] == 'applied' and 'presented' not in i for i in inputs.values()) if gui else None,
         'inputs_applied_without_decode': sum(i['status'] == 'applied' and 'decoded' not in i for i in inputs.values()),
         'inputs_unconfirmed': sum(i['status'] == 'unconfirmed' and 'decoded' not in i for i in inputs.values()),
+        'input_to_preview_ready_ms': distribution([i['preview_ready'] for i in inputs.values() if 'preview_ready' in i]),
+        'input_to_preview_presentation_ms': distribution([i['preview_presented'] for i in inputs.values() if 'preview_presented' in i]),
         'input_to_decode_ms': distribution([i['decoded'] for i in inputs.values() if 'decoded' in i]),
         'input_to_presentation_ms': distribution([i['presented'] for i in inputs.values() if 'presented' in i]),
         'received_frames': len(wire), 'decoded_frames': len(received), 'presented_frames': len(presented),
@@ -108,7 +117,7 @@ class Evaluation:
             self.file.write(json.dumps({'event': event, 't': (time.monotonic() if stamp is None else stamp) - self.origin,
                                         **fields}) + '\n')
 
-    def present(self, header):
+    def present(self, header, rgb=None):
         with self.lock:
             identity = (header.tick, header.branch_id)
             if identity != self.last_presented:

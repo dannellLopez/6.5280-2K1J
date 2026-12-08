@@ -2,7 +2,7 @@
 
 Uses NetworkMonitor samples (and optional last-frame size) to choose intra-frame
 quality, a display deadline, and whether to send or skip the current
-authoritative tick.
+authoritative tick. The server budgets preview work separately.
 """
 
 from __future__ import annotations

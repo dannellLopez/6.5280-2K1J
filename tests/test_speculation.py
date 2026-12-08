@@ -1,0 +1,158 @@
+import asyncio
+import time
+from dataclasses import replace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from cloudpac.client import StreamClient
+from cloudpac.codec import StreamCodec, encode_frame
+from cloudpac.netmon import NetworkMonitor
+from cloudpac.preview import apply_patch, encode_patch
+from cloudpac.protocol import FLAG_SPECULATIVE, FrameHeader, unpack_frame
+from cloudpac.server import StreamServer
+from cloudpac.sources.stub_pacman import StubPacman
+
+
+def test_branches_share_one_root_and_restore_on_failure(monkeypatch):
+    game = StubPacman()
+    for _ in range(50):
+        game.step([1])
+    root = game.snapshot()
+    rgb = game.render().copy()
+    base = FrameHeader(game.tick, game.tick, 1, time.time(), 100)
+    writer = Mock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    server = StreamServer(StubPacman)
+    branches = [(1,), (2,), ()]
+
+    def generate():
+        asyncio.run(server._send_previews(game, writer, NetworkMonitor(65536), branches,
+                                          base, 70, time.monotonic() + 10, rgb))
+
+    generate()
+    assert game.snapshot() == root
+    assert writer.write.call_count == len(branches)
+    seen = set()
+    for call in writer.write.call_args_list:
+        header, image = unpack_frame(call.args[0][5:])
+        seen.add(header.branch_id)
+        assert header == replace(base, tick=base.tick + 1, flags=FLAG_SPECULATIVE, branch_id=header.branch_id)
+        game.step(branches[header.branch_id - 1])
+        assert image == encode_patch(rgb, game.render(), 70)
+        game.restore(root)
+    assert seen == {1, 2, 3}
+    monkeypatch.setattr('cloudpac.server.encode_patch', Mock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):
+        generate()
+    assert game.snapshot() == root
+
+
+def test_probability_order_sends_likely_branch_first():
+    game = StubPacman()
+    rgb = game.render().copy()
+    base = FrameHeader(game.tick, game.tick, 0, time.time(), 100)
+    writer = Mock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    server = StreamServer(StubPacman, preview_order="probability")
+    branches = [(1,), (2,), (3,), ()]
+    # Prefer catalog index 2 -> button 3.
+    asyncio.run(server._send_previews(
+        game, writer, NetworkMonitor(65536), branches, base, 70,
+        time.monotonic() + 10, rgb, order=[2, 0, 1, 3],
+    ))
+    first, _ = unpack_frame(writer.write.call_args_list[0].args[0][5:])
+    assert first.branch_id == 3
+    assert [unpack_frame(c.args[0][5:])[0].branch_id for c in writer.write.call_args_list] == [3, 1, 2, 4]
+
+
+def test_preview_selection_and_same_tick_correction():
+    client = StreamClient('unused')
+    client._writer = Mock()
+    client._branches = ((7,),)
+    codec = StreamCodec()
+    base = FrameHeader(20, 20, 0, time.time(), 1000)
+    rgb = np.zeros((32, 32, 3), dtype=np.uint8)
+    client._on_frame(base, codec.encode(rgb), 50)
+    prediction = replace(base, tick=21, flags=FLAG_SPECULATIVE, branch_id=1)
+    image = encode_patch(rgb, 255 - rgb, 95)
+    client._on_frame(prediction, image, 50)
+    assert client.latest[0] == base
+    client.send_buttons([7])
+    assert client.latest[0] == replace(prediction, input_seq=1)
+    np.testing.assert_array_equal(client.latest[1], apply_patch(rgb, image))
+    assert client.stats.latencies_ms == []
+    actual = replace(base, tick=21, base_tick=21, input_seq=1)
+    client._on_frame(actual, codec.encode(rgb), 50)
+    assert client.latest[0] == actual and client.latest[1].max() == 0
+    assert len(client.stats.latencies_ms) == 1
+    client._on_frame(prediction, image, 50)
+    client.send_buttons([7])
+    assert client.latest[0] == actual
+
+
+@pytest.mark.parametrize('buttons,age,prior_inputs', [([8], 0, 0), ([7], 1, 0), ([7], 0, 1)])
+def test_cache_miss_uses_confirmed_frame(buttons, age, prior_inputs):
+    client = StreamClient('unused')
+    client._writer = Mock()
+    client._branches = ((7,),)
+    base = FrameHeader(1, 1, 0, time.time(), 100)
+    client._on_frame(base, encode_frame(np.zeros((8, 8, 3), dtype=np.uint8)), 50)
+    prediction = replace(base, tick=2, flags=FLAG_SPECULATIVE, branch_id=1)
+    client._on_frame(prediction, b'unused', 6)
+    client._base_arrival -= age
+    for _ in range(prior_inputs):
+        client.send_buttons([])
+    client.send_buttons(buttons)
+    assert client.latest[0] == base
+
+
+def test_partial_patch_and_late_arrival():
+    base = np.zeros((31, 37, 3), dtype=np.uint8)
+    future = base.copy()
+    future[19:22, 28:30] = 240
+    payload = encode_patch(base, future, 80)
+    assert payload[:4] == b'\x00\x18\x00\x10'
+    original = StreamCodec().decode(encode_frame(base, 80))
+    expected = StreamCodec().decode(encode_frame(future, 80))
+    np.testing.assert_array_equal(apply_patch(original, payload), expected)
+    assert encode_patch(base, base, 80) == b''
+    client = StreamClient('unused')
+    client._writer = Mock()
+    client._branches = ((4,),)
+    header = FrameHeader(1, 1, 0, time.time(), 1000)
+    client._on_frame(header, encode_frame(base, 80), 50)
+    client.send_buttons([4])
+    client._on_frame(replace(header, flags=FLAG_SPECULATIVE, branch_id=1, tick=2), payload, 50)
+    assert client.latest[0].speculative and client.latest[0].input_seq == 1
+    np.testing.assert_array_equal(client.latest[1], expected)
+
+
+def test_shared_patch_and_budget_admission():
+    # Two different buttons produce the same nonempty image.
+    game = Mock()
+    game.snapshot.return_value = 2
+    base_rgb = np.zeros((16, 16, 3), dtype=np.uint8)
+    game.render.return_value = 255 - base_rgb
+    base = FrameHeader(2, 2, 0, time.time(), 1000)
+    writer = Mock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    branches = ((7,), (8,))
+    args = (game, writer, NetworkMonitor(65536), branches, base, 80,
+            time.monotonic() + 10, base_rgb)
+    asyncio.run(StreamServer._send_previews(*args, share=True))
+    original, alias = [call.args[0] for call in writer.write.call_args_list]
+    assert len(alias) < len(original)
+    client = StreamClient('unused')
+    client.params['preview_alias_v1'] = True
+    client._branches = branches
+    client._writer = Mock()
+    client._on_frame(base, encode_frame(base_rgb, 80), 50)
+    for msg in (original, alias):
+        client._on_frame(*unpack_frame(msg[5:]), nbytes=len(msg) - 5)
+    client.send_buttons([8])
+    assert client.latest[0].branch_id == 2 and client.latest[1].min() > 250
+    writer.reset_mock()
+    asyncio.run(StreamServer._send_previews(*args, share=True, remaining=len(original) - 1))
+    writer.write.assert_not_called()

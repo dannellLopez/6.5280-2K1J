@@ -36,7 +36,13 @@ state, input sequence, and display deadline":
     input_seq    highest client input seq applied to the state shown; the
                  client uses this to measure input-to-display latency
     deadline_ms  how long after server_ts the frame is still useful
-    flags        bit 0: speculative
+    With client HELLO preview_v1=true, the server advertises preview_buttons.
+    Speculative FRAME branch_id indexes this array (1-based). Its input_seq is
+    the confirmed base sequence. Its payload is an empty patch for unchanged
+    pixels or x:u16 y:u16 followed by an independent intra-coded rectangle.
+    Negotiated preview_alias_v1 allows a one-byte reference to an earlier
+    nonempty sibling patch from the same base, identified by branch_id.
+    flags        bit 0: speculative, bit 1: sibling patch reference
     branch_id    which speculative alternative (0 = the actual state)
 """
 
@@ -59,6 +65,8 @@ MSG_BYE = 5
 MSG_INPUT_STATUS = 6  # JSON: seq, status (applied|superseded), tick
 
 FLAG_SPECULATIVE = 0x01
+# Negotiated preview_alias_v1: payload is the full patch's branch_id (u8), same base.
+FLAG_PREVIEW_ALIAS = 0x02
 
 _MSG = struct.Struct("!BI")
 _INPUT_HEAD = struct.Struct("!IdH")  # seq, client_ts, count; ids follow, trailing bytes ignored

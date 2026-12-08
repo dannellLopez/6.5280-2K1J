@@ -9,11 +9,11 @@ and point `--rom` at them to try different games through the same scheduler path
 python -m cloudpac.play --scheduler minimal --headless --duration 5 --random-inputs
 
 # fixture homebrew ROM
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 \
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30 \
   --scheduler minimal --headless --duration 5 --random-inputs
 
 # your own game ROM
-python -m cloudpac.play --source mgba --rom roms/your-game.gba --fps 60 \
+python -m cloudpac.play --source mgba --rom roms/your-game.gba --fps 30 \
   --scheduler minimal --windowed
 ```
 

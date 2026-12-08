@@ -115,6 +115,11 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--source", choices=["stub", "mame", "mgba"], default=None)
     p.add_argument("--rom", help="GBA ROM path for --source mgba")
+    p.add_argument("--share-previews", action="store_true")
+    p.add_argument("--stream-budget-kbps", type=int)
+    p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255")
+    p.add_argument("--preview-order", choices=["probability", "roundrobin"], default=None,
+                   help="pass through to the server preview ranking")
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=int, default=None)
     p.add_argument("--scheduler", choices=["off", "minimal"], default=None,
@@ -153,6 +158,14 @@ def main() -> None:
         server_args += ["--rom", args.rom]
     if args.fps is not None:
         server_args += ["--fps", str(args.fps)]
+    if args.share_previews:
+        server_args.append("--share-previews")
+    if args.stream_budget_kbps is not None:
+        server_args += ["--stream-budget-kbps", str(args.stream_budget_kbps)]
+    if args.speculative_branches is not None:
+        server_args += ["--speculative-branches", str(args.speculative_branches)]
+    if args.preview_order is not None:
+        server_args += ["--preview-order", args.preview_order]
     if args.quality is not None:
         server_args += ["--quality", str(args.quality)]
     if args.scheduler is not None:

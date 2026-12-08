@@ -23,7 +23,10 @@ from . import DEFAULT_PORT
 from .codec import CODEC_ID, StreamCodec
 from .controls import normalize_held
 from .netmon import NetworkMonitor
+from .preview import encode_patch
 from .protocol import (
+    FLAG_PREVIEW_ALIAS,
+    FLAG_SPECULATIVE,
     MSG_BYE,
     MSG_FEEDBACK,
     MSG_HELLO,
@@ -39,6 +42,7 @@ from .protocol import (
     unpack_hello,
     unpack_input,
 )
+from .predictor import InputPredictor
 from .scheduler import FrameScheduler
 from .sources import FrameSource, make_source
 
@@ -60,11 +64,25 @@ class StreamServer:
         deadline_ms: int = 100,
         game_name: str = "pacman",
         scheduler: str = "minimal",
+        speculative_branches: int = 0,
+        share_previews: bool = False,
+        stream_budget_kbps: int = 0,
+        preview_order: str = "probability",
     ) -> None:
         self.source_factory = source_factory
         self.host, self.port = host, port
         self.fps, self.quality, self.deadline_ms = fps, quality, deadline_ms
         self.game_name = game_name
+        if not 0 <= speculative_branches <= 255:
+            raise ValueError("speculative_branches must be between 0 and 255")
+        if stream_budget_kbps < 0:
+            raise ValueError("stream budget must be nonnegative")
+        if preview_order not in ("probability", "roundrobin"):
+            raise ValueError("preview_order must be 'probability' or 'roundrobin'")
+        self.stream_budget_kbps = stream_budget_kbps
+        self.share_previews = share_previews
+        self.speculative_branches = speculative_branches
+        self.preview_order = preview_order
         self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
 
@@ -104,17 +122,22 @@ class StreamServer:
                 return
             source = self.source_factory()
             catalog = source.controls()
+            branches = []
+            if hello.get("preview_v1") is True:
+                branches = ([(b.id,) for b in catalog.buttons] + [()])[:self.speculative_branches]
+            share = self.share_previews and hello.get("preview_alias_v1") is True
             writer.write(
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
                     fps=self.fps, codec=CODEC_ID, controls=catalog.to_json(),
+                    preview_buttons=branches, preview_alias_v1=share, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, scheduler=self.scheduler_mode, quality=self.quality,
                     rom_sha256=getattr(getattr(source, '_game', None), '_rom_hash', None),
                     worker_sha256=getattr(getattr(source, '_game', None), '_worker_hash', None),
                 )  # fmt: skip
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
-            await self._session(reader, writer, source, evaluation=bool(hello.get('evaluation')))
+            await self._session(reader, writer, source, branches=branches, share=share, evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -125,7 +148,7 @@ class StreamServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _session(self, reader, writer, source: FrameSource, *, evaluation=False) -> None:
+    async def _session(self, reader, writer, source: FrameSource, *, branches=(), share=False, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         state = {"held": frozenset(), "seq": 0, "bye": False, "applied_seq": 0}
@@ -169,6 +192,7 @@ class StreamServer:
 
         reader_task = asyncio.create_task(read_loop())
         video = StreamCodec()
+        predictor = InputPredictor() if branches else None
         dt = 1.0 / self.fps
         next_t = time.monotonic()
         last_report = time.monotonic()
@@ -182,6 +206,8 @@ class StreamServer:
                 t_emu = time.perf_counter()
                 source.step(state["held"])
                 emu_ms.append((time.perf_counter() - t_emu) * 1000.0)
+                if predictor is not None:
+                    predictor.observe(state["held"])
                 if state["seq"] > state["applied_seq"]:
                     state["applied_seq"] = state["seq"]
                     input_status(state["seq"], "applied", source.tick)
@@ -191,8 +217,9 @@ class StreamServer:
                 if not decision.send:
                     netmon.note_frame_dropped()
                 else:
+                    rgb = source.render()
                     t_enc = time.perf_counter()
-                    image = video.encode(source.render(), decision.quality)
+                    image = video.encode(rgb, decision.quality)
                     encode_ms.append((time.perf_counter() - t_enc) * 1000.0)
                     frame_bytes.append(len(image))
                     last_bytes = len(image)
@@ -206,6 +233,16 @@ class StreamServer:
                     frame = pack_frame(header, image)
                     writer.write(frame)
                     netmon.note_frame_sent(len(frame))
+                    if branches and not writer.transport.get_write_buffer_size() and time.monotonic() < next_t + dt:
+                        remaining = None
+                        if self.stream_budget_kbps:
+                            remaining = max(0, int(self.stream_budget_kbps * 125 * dt) - len(frame))
+                        order = self._preview_order(branches, header.tick, predictor)
+                        await self._send_previews(
+                            source, writer, netmon, branches, header,
+                            decision.quality, next_t + dt, rgb,
+                            share=share, remaining=remaining, order=order,
+                        )
                 next_t += dt
                 now = time.monotonic()
                 if next_t < now - 5 * dt:
@@ -238,6 +275,63 @@ class StreamServer:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader_task
 
+    def _preview_order(self, branches, tick: int, predictor: InputPredictor | None) -> list[int]:
+        """Catalog indices to try this tick. branch_id stays 1-based into HELLO order."""
+        n = len(branches)
+        if n == 0:
+            return []
+        if self.preview_order == "roundrobin" or predictor is None:
+            return [(tick + offset) % n for offset in range(n)]
+        return [index for index, _prob in predictor.rank(branches)]
+
+    @staticmethod
+    async def _send_previews(
+        source, writer, netmon, branches, base, quality, cutoff, rgb, *,
+        share=False, remaining=None, order: list[int] | None = None,
+    ):
+        # Snapshot once. Restore before yielding so input-status events always
+        # see the authoritative tick. Shared payloads refer only to this base.
+        # `order` lists catalog indices; high-probability first when predicted.
+        header_size = len(pack_frame(base, b""))
+        if remaining is not None and remaining < header_size:
+            return
+        sent = {}
+        rgb = rgb.copy()
+        root = source.snapshot()
+        indices = order if order is not None else list(range(len(branches)))
+        for index in indices:
+            if writer.transport.get_write_buffer_size() or time.monotonic() >= cutoff:
+                break
+            try:
+                source.step(branches[index])
+                future = source.render()
+                key = future.tobytes() if share else None
+                alias = sent.get(key)
+                flags = FLAG_SPECULATIVE
+                if alias is None:
+                    image = encode_patch(rgb, future, quality)
+                else:
+                    image = bytes([alias])
+                    flags |= FLAG_PREVIEW_ALIAS
+            finally:
+                source.restore(root)
+            if time.monotonic() >= cutoff:
+                break
+            header = FrameHeader(base.tick + 1, base.tick, base.input_seq, base.server_ts,
+                                 base.deadline_ms, flags, index + 1)
+            frame = pack_frame(header, image)
+            if remaining is not None:
+                if len(frame) > remaining:
+                    continue
+                remaining -= len(frame)
+            writer.write(frame)
+            if share and alias is None and image:
+                sent[key] = index + 1
+            netmon.note_frame_sent(len(frame))
+            if remaining is not None and remaining < header_size:
+                break
+            await asyncio.sleep(0)
+
 
 def _p50(values: list[float] | list[int]) -> float | int | None:
     if not values:
@@ -259,6 +353,17 @@ def main() -> None:
     p.add_argument("--source", default="stub", choices=["stub", "mame", "mgba"], help="frame source")
     p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
+    p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255", default=0,
+                   help="maximum one-tick input alternatives per confirmed frame (default 0)")
+    p.add_argument("--share-previews", action="store_true", help="reuse identical nonempty sibling patches")
+    p.add_argument("--stream-budget-kbps", type=int, default=0,
+                   help="per-tick stream budget for admitting previews; confirmed frames always go first")
+    p.add_argument(
+        "--preview-order",
+        choices=["probability", "roundrobin"],
+        default="probability",
+        help="how to spend the preview budget: sticky-Markov rank (default) or round-robin",
+    )
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--quality", type=int, default=80, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
@@ -286,6 +391,10 @@ def main() -> None:
         deadline_ms=args.deadline_ms,
         game_name=_game_name(args.source, args.rom),
         scheduler=args.scheduler,
+        speculative_branches=args.speculative_branches,
+        share_previews=args.share_previews,
+        stream_budget_kbps=args.stream_budget_kbps,
+        preview_order=args.preview_order,
     )
 
     async def run() -> None:

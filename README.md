@@ -50,6 +50,7 @@ The client needs `numpy`, `Pillow` and `pygame`; the server only `numpy` and `Pi
 
 ```bash
 python -m cloudpac.play --speculative-branches 4
+# optional: --preview-order roundrobin  (default is probability)
 ```
 
 For remote play, pass the same flag to `cloudpac.server` and connect with the
@@ -60,8 +61,10 @@ combinations still run through normal authoritative simulation.
 
 After sending a confirmed frame the server restores the same snapshot for each
 alternative and simulates one tick. It sends a patch covering changed codec
-blocks. It rotates branch priority and stops starting branches when the socket
-has queued data or the next tick is due. One simulation or encode can overrun
+blocks. By default a sticky Markov predictor ranks branches so limited preview
+budget prefers likely next inputs (`--preview-order probability`). Use
+`roundrobin` to rotate instead. Generation stops when the socket has queued
+data or the next tick is due. One simulation or encode can overrun
 the tick budget. The client selects a matching patch for its next input while
 the base frame is current, including patches arriving while the input is
 pending. Each confirmed frame replaces the preview, even at the same tick.

@@ -21,7 +21,7 @@ import socket
 import statistics
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -29,7 +29,9 @@ from . import DEFAULT_PORT
 from .codec import CODEC_ID, StreamCodec
 from .evaluation import Evaluation
 from .controls import Controls
+from .preview import apply_patch
 from .protocol import (
+    FLAG_PREVIEW_ALIAS,
     MSG_BYE,
     MSG_FRAME,
     MSG_INPUT_STATUS,
@@ -67,6 +69,8 @@ _RULE = (58, 60, 74)
 class Stats:
     frames: int = 0
     bytes: int = 0
+    previews_received: int = 0
+    preview_latencies_ms: list[float] = field(default_factory=list)
     started: float = field(default_factory=time.monotonic)
     latencies_ms: list = field(default_factory=list)
 
@@ -75,7 +79,11 @@ class Stats:
         out = {
             "frames": self.frames,
             "seconds": round(elapsed, 2),
-            "fps": round(self.frames / elapsed, 1),
+            "preview_frames_received": self.previews_received,
+            "inputs_previewed": len(self.preview_latencies_ms),
+            "input_to_preview_ready_ms_p50": (round(statistics.median(self.preview_latencies_ms), 2)
+                                              if self.preview_latencies_ms else None),
+            "fps": round((self.frames - self.previews_received) / elapsed, 1),
             "kbit_per_s": round(self.bytes * 8 / 1000 / elapsed, 1),
             "inputs_measured": len(self.latencies_ms),
         }
@@ -102,6 +110,10 @@ class StreamClient:
         self.params: dict = {}
         self.controls = Controls("select_one", ())
         self.latest: tuple[FrameHeader, np.ndarray] | None = None
+        self._confirmed: tuple[FrameHeader, np.ndarray] | None = None
+        self._base_arrival = 0.0
+        self._branches: tuple[tuple[int, ...], ...] = ()
+        self._previews: dict[tuple[int, ...], tuple[FrameHeader, bytes]] = {}
         self.stats = Stats()
         self.telemetry = Telemetry()
         self.recorded_inputs: list[tuple[float, tuple[int, ...]]] = []
@@ -109,6 +121,8 @@ class StreamClient:
         self._writer: asyncio.StreamWriter | None = None
         self._reader: asyncio.StreamReader | None = None
         self._seq = 0
+        self._held = ()
+        self._previewed_seq = 0
         self._pending: dict[int, float] = {}
         self._lock = threading.Lock()
         self._t0 = time.monotonic()
@@ -131,7 +145,7 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client", evaluation=bool(self._evaluation_path)))
+        self._writer.write(pack_hello(client="cloudpac-client", preview_v1=True, preview_alias_v1=True, evaluation=bool(self._evaluation_path)))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -152,6 +166,9 @@ class StreamClient:
             self.controls = Controls.from_json(self.params["controls"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ConnectionError(f"server HELLO has no usable controls catalog ({exc})") from exc
+        self._branches = tuple(tuple(ids) for ids in self.params.get("preview_buttons", []))
+        self._confirmed = self.latest = None
+        self._previews.clear()
         self.stats = Stats()
         self.telemetry = Telemetry()
         self._t0 = time.monotonic()
@@ -189,17 +206,33 @@ class StreamClient:
         if self.evaluation:
             self.evaluation.emit('received', stamp=now, tick=header.tick,
                                  input_seq=header.input_seq, bytes=nbytes + 5,
-                                 speculative=header.speculative)
-        # Speculative frames are tagged in the protocol. Show only confirmed ones
-        # so a later server can send branches without the picture jumping ahead.
+                                 speculative=header.speculative, alias=bool(header.flags & FLAG_PREVIEW_ALIAS))
         if header.speculative:
+            self.stats.previews_received += 1
+            if (self._confirmed and 1 <= header.branch_id <= len(self._branches)
+                    and header.base_tick == self._confirmed[0].tick
+                    and header.tick == header.base_tick + 1
+                    and header.input_seq == self._confirmed[0].input_seq):
+                buttons = self._branches[header.branch_id - 1]
+                if header.flags & FLAG_PREVIEW_ALIAS:
+                    if not self.params.get('preview_alias_v1') or len(image) != 1 or not 1 <= image[0] <= len(self._branches):
+                        return
+                    target = self._previews.get(self._branches[image[0] - 1])
+                    if target is None or target[0].flags & FLAG_PREVIEW_ALIAS:
+                        return
+                    image = target[1]
+                self._previews[buttons] = (header, image)
+                if buttons == self._held and self._seq in self._pending:
+                    self._try_preview(buttons, self._seq, self._pending[self._seq])
             return
+        self._previews.clear()
+        self._base_arrival = now
         rgb = self._video.decode(image)
         decoded_at = time.monotonic()
         if self.evaluation:
             self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
                                  input_seq=header.input_seq, decode_ms=(decoded_at - now) * 1000)
-        self.latest = (header, rgb)
+        self._confirmed = self.latest = (header, rgb)
         self.telemetry.note_frame(now)
         with self._lock:
             # Only the exact sequence is known to have produced this frame.
@@ -215,8 +248,8 @@ class StreamClient:
         while True:
             await asyncio.sleep(interval)
             now = time.monotonic()
-            tick = self.latest[0].tick if self.latest else 0
-            echo_ts = self.latest[0].server_ts if self.latest else 0.0
+            tick = self._confirmed[0].tick if self._confirmed else 0
+            echo_ts = self._confirmed[0].server_ts if self._confirmed else 0.0
             fb = Feedback(
                 tick,
                 self.stats.frames - last_frames,
@@ -241,6 +274,29 @@ class StreamClient:
             self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids)
         self.recorded_inputs.append((t - self._t0, ids))
         self._writer.write(pack_input(seq, ids, time.time()))
+        self._held = ids
+        self.latest = self._confirmed
+        self._try_preview(ids, seq, t)
+
+    def _try_preview(self, ids, seq, t):
+        if self._previewed_seq == seq or self._confirmed is None:
+            return
+        preview = self._previews.get(ids)
+        if preview is None:
+            return
+        header, image = preview
+        expires = self._base_arrival + header.deadline_ms / 1000
+        if header.input_seq != seq - 1 or time.monotonic() >= expires:
+            return
+        rgb = apply_patch(self._confirmed[1], image)
+        ready = time.monotonic()
+        if ready >= expires:
+            return
+        self.latest = (replace(header, input_seq=seq), rgb)
+        self._previewed_seq = seq
+        self.stats.preview_latencies_ms.append((ready - t) * 1000)
+        if self.evaluation:
+            self.evaluation.emit('preview_ready', stamp=ready, tick=header.tick, input_seq=seq)
 
     def send_buttons_threadsafe(self, buttons) -> None:
         assert self._loop is not None
@@ -391,7 +447,7 @@ def run_gui(args: argparse.Namespace) -> dict:
     state = ControlState(client.controls)
     keys = key_index(client.controls)
     grabbed: int | None = None
-    drawn_tick = -1
+    drawn_header = None
     frame_surf = None
     deadline = None if args.duration is None else time.monotonic() + args.duration
     running = True
@@ -437,8 +493,8 @@ def run_gui(args: argparse.Namespace) -> dict:
             )
             pygame.draw.rect(screen, _SCREEN, (layout.view_x, layout.view_y, layout.view_w, layout.view_h))
             latest = client.latest
-            if latest and latest[0].tick != drawn_tick:
-                drawn_tick = latest[0].tick
+            if latest and latest[0] is not drawn_header:
+                drawn_header = latest[0]
                 rgb = np.ascontiguousarray(latest[1])
                 raw = rgb.tobytes()
                 surf = pygame.image.frombytes(raw, (rgb.shape[1], rgb.shape[0]), "RGB")
@@ -468,7 +524,7 @@ def run_gui(args: argparse.Namespace) -> dict:
                     screen.blit(hint_surf, hint_surf.get_rect(bottomright=(rect.right - 8, rect.bottom - 5)))
             display_fps = clock.get_fps()
             client.telemetry.maybe_sample(
-                frames=client.stats.frames,
+                frames=client.stats.frames - client.stats.previews_received,
                 nbytes=client.stats.bytes,
                 latencies_ms=client.stats.latencies_ms,
                 display_fps=display_fps,
@@ -487,7 +543,7 @@ def run_gui(args: argparse.Namespace) -> dict:
             pygame.display.flip()
             # Timestamp the frame actually blitted, not a newer network frame.
             if latest and frame_surf is not None and client.evaluation:
-                client.evaluation.present(latest[0])
+                client.evaluation.present(latest[0], latest[1])
             clock.tick(60)
     finally:
         if args.screenshot and screen is not None:
