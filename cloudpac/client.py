@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import DEFAULT_PORT
-from .codec import decode_frame
+from .codec import CODEC_ID, StreamCodec
 from .evaluation import Evaluation
 from .controls import Controls
 from .protocol import (
@@ -113,6 +113,7 @@ class StreamClient:
         self._lock = threading.Lock()
         self._t0 = time.monotonic()
         self.closed: asyncio.Event | None = None  # created in connect()
+        self._video = StreamCodec()
 
     async def connect(self, timeout: float = 10.0) -> dict:
         self._loop = asyncio.get_running_loop()
@@ -145,7 +146,7 @@ class StreamClient:
         self.params = unpack_hello(payload)
         if self.params.get("proto") != PROTO_VERSION:
             raise ConnectionError(f"protocol mismatch: server={self.params.get('proto')} client={PROTO_VERSION}")
-        if self.params.get("codec") != "jpeg":
+        if self.params.get("codec") != CODEC_ID:
             raise ConnectionError(f"unsupported codec {self.params.get('codec')!r}")
         try:
             self.controls = Controls.from_json(self.params["controls"])
@@ -193,7 +194,7 @@ class StreamClient:
         # so a later server can send branches without the picture jumping ahead.
         if header.speculative:
             return
-        rgb = decode_frame(image)
+        rgb = self._video.decode(image)
         decoded_at = time.monotonic()
         if self.evaluation:
             self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
@@ -248,6 +249,7 @@ class StreamClient:
         self._loop.call_soon_threadsafe(self.send_buttons, ids, stamp)
 
     async def close(self, reason="closed") -> None:
+        self._video.close()
         if self.evaluation:
             self.evaluation.close(reason)
         if self._writer is None:

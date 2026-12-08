@@ -67,6 +67,7 @@ def test_server_client_loopback():
         await server.start()
         client = StreamClient("127.0.0.1", server.port)
         params = await client.connect()
+        assert params["codec"] == "intra1"
         assert params["width"] == StubPacman().width
         assert params["controls"]["mode"] == "select_one"
         assert [b["id"] for b in params["controls"]["buttons"]] == [0, 1, 2, 3]

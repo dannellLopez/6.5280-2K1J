@@ -17,7 +17,8 @@ Message types
     INPUT     client -> server. The set replaces the previous set; the server
               keeps the set with the highest seq.
               seq:u32  client_ts:f64  count:u16  ids:u16[count]
-    FRAME     server -> client: FrameHeader + encoded image bytes
+    FRAME     server -> client: FrameHeader + intra1 image bytes
+              (4:4:4 chroma, 8x8 DCT, quantized zigzag RLE; see codec.py)
     FEEDBACK  client -> server: periodic receive statistics (input for
               server-side netmon + future adaptive pacing / bitrate).
               Payload: last_tick:u32 frames:u32 bytes:u64 interval_ms:u32
