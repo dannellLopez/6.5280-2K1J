@@ -4,10 +4,11 @@ frame without decoding another.
 Pipeline, in order:
 
 1. RGB to YCbCr.
-2. 4:4:4 chroma (sampling 0). Sampling 1 is the older 4:2:0 layout and still decodes.
-3. 8x8 DCT on each plane. Color uses the luma quantizer at 4:4:4, scaled by `quality`.
-4. Zigzag order, run-length encoding, then Huffman when that is smaller.
-   A session also skips 8x8 blocks that match the previous frame.
+2. 4:2:0 chroma by default (sampling 1); 4:4:4 (sampling 0) still decodes.
+3. 8x8 DCT on each plane. Chroma uses the chroma quant table at 4:2:0.
+4. Zigzag + one entropy path per frame: Huffman for intras and busy inters,
+   raw RLE for sparse inters. Near-equal inter blocks (small L1) are skipped.
+   No dual raw/Huffman size bake-off.
 
 Wire format, big-endian:
 
@@ -157,6 +158,12 @@ _MAGIC = b"CPAC"
 _VERSION = 1
 _SAMPLING_444 = 0
 _SAMPLING_420 = 1
+_SAMPLING_DEFAULT = _SAMPLING_420
+# Sum of abs coeff diffs; below this an inter block is treated as unchanged.
+# Keep this tight — a large deadzone leaves ghosting / sticky blocks on motion.
+_BLOCK_DIFF_L1 = 12
+# Prefer Huffman when at least this many 8x8 blocks changed (busy frame).
+_HUFFMAN_BUSY_BLOCKS = 48
 _HEADER = struct.Struct("!4sBBBHH")
 _BLOCK = 8
 _PAD = 16
@@ -416,16 +423,8 @@ def encode_frame(rgb: np.ndarray, quality: int = 95) -> bytes:
     frame = _as_rgb(rgb)
     if _NATIVE is not None:
         return _native_encode(frame, _clamp_quality(quality))
-    frame = _pad_frame(frame)
-    height, width, _ = np.asarray(rgb).shape
-    quality = _clamp_quality(quality)
-    y, cb, cr = _rgb_to_ycbcr(frame)
-    luma_q, _chroma_q = _quant_tables(quality)
-    payload = bytearray(_HEADER.pack(_MAGIC, _VERSION, _SAMPLING_444, quality, width, height))
-    payload += _encode_plane(y, luma_q)
-    payload += _encode_plane(cb, luma_q)
-    payload += _encode_plane(cr, luma_q)
-    return bytes(payload)
+    planes, height, width, quality, sampling = _quantize_planes(frame, quality)
+    return _pack_intra(planes, height, width, quality, sampling)
 
 
 def decode_frame(data: bytes) -> np.ndarray:
@@ -433,30 +432,11 @@ def decode_frame(data: bytes) -> np.ndarray:
         return _native_decode(data)
     if len(data) < _HEADER.size or data[:4] != _MAGIC:
         raise ValueError("not an intra1 frame")
-    magic, version, sampling, quality, width, height = _HEADER.unpack_from(data)
-    if magic != _MAGIC or version != _VERSION or sampling not in (_SAMPLING_444, _SAMPLING_420):
+    version = data[4]
+    if version not in (1, 3):
         raise ValueError("unsupported intra frame")
-    if not (1 <= width <= _MAX_DIM and 1 <= height <= _MAX_DIM and 1 <= quality <= 95):
-        raise ValueError("bad intra frame header")
-    padded_h = height + (-height % _PAD)
-    padded_w = width + (-width % _PAD)
-    luma_q, chroma_q = _quant_tables(quality)
-    if sampling == _SAMPLING_444:
-        chroma_q = luma_q
-    buf = memoryview(data)
-    offset = _HEADER.size
-    y, offset = _decode_plane(buf, offset, padded_h, padded_w, luma_q)
-    if sampling == _SAMPLING_420:
-        cb, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
-        cr, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
-        cb, cr = _upsample_420(cb), _upsample_420(cr)
-    else:
-        cb, offset = _decode_plane(buf, offset, padded_h, padded_w, chroma_q)
-        cr, offset = _decode_plane(buf, offset, padded_h, padded_w, chroma_q)
-    if offset != len(data):
-        raise ValueError("trailing bytes in intra frame")
-    rgb = _ycbcr_to_rgb(y, cb, cr)
-    return np.clip(np.rint(rgb[:height, :width]), 0, 255).astype(np.uint8)
+    planes, height, width, quality, sampling = _read_planes(data, None)
+    return _render_planes(planes, quality, height, width, sampling)
 
 
 def _block_counts(height: int, width: int, sampling: int = _SAMPLING_444) -> tuple[int, int]:
@@ -467,17 +447,34 @@ def _block_counts(height: int, width: int, sampling: int = _SAMPLING_444) -> tup
     return luma, chroma
 
 
-def _quantize_planes(rgb: np.ndarray, quality: int) -> tuple[list[np.ndarray], int, int, int]:
+def _quantize_planes(
+    rgb: np.ndarray,
+    quality: int,
+    sampling: int = _SAMPLING_DEFAULT,
+) -> tuple[list[np.ndarray], int, int, int, int]:
     frame = _pad_frame(_as_rgb(rgb))
     height, width, _ = np.asarray(rgb).shape
     quality = _clamp_quality(quality)
+    if sampling not in (_SAMPLING_444, _SAMPLING_420):
+        raise ValueError("unsupported sampling")
     y, cb, cr = _rgb_to_ycbcr(frame)
-    luma_q, _chroma_q = _quant_tables(quality)
+    luma_q, chroma_q = _quant_tables(quality)
+    if sampling == _SAMPLING_420:
+        cb, cr = _subsample_420(cb), _subsample_420(cr)
+        tables = (luma_q, chroma_q, chroma_q)
+    else:
+        tables = (luma_q, luma_q, luma_q)
     planes = []
-    for plane in (y, cb, cr):
-        quantized = np.rint(_dct8(_to_blocks(plane) - 128.0) / luma_q).astype(np.int16)
+    for plane, table in zip((y, cb, cr), tables):
+        quantized = np.rint(_dct8(_to_blocks(plane) - 128.0) / table).astype(np.int16)
         planes.append(np.ascontiguousarray(_zigzag(quantized).reshape(-1, 64)))
-    return planes, height, width, quality
+    return planes, height, width, quality, sampling
+
+
+def _blocks_changed(cur: np.ndarray, prev: np.ndarray, l1_thresh: int = _BLOCK_DIFF_L1) -> np.ndarray:
+    """True where an 8x8 block differs enough to be worth sending."""
+    diff = np.abs(cur.astype(np.int32) - prev.astype(np.int32)).sum(axis=1)
+    return diff > int(l1_thresh)
 
 
 def _render_planes(planes: list[np.ndarray], quality: int, height: int, width: int, sampling: int = _SAMPLING_444) -> np.ndarray:
@@ -761,39 +758,69 @@ def _huffman_read_rows(data: bytes, offset: int, nblocks: int) -> tuple[np.ndarr
     return rows, reader.pos
 
 
-def _pack_intra(planes: list[np.ndarray], height: int, width: int, quality: int) -> bytes:
-    raw = bytearray(_HEADER.pack(_MAGIC, _VERSION, _SAMPLING_444, quality, width, height))
-    for plane in planes:
-        raw += _rle_encode(plane)
+def _pack_intra(
+    planes: list[np.ndarray],
+    height: int,
+    width: int,
+    quality: int,
+    sampling: int = _SAMPLING_DEFAULT,
+) -> bytes:
+    # One path: Huffman intra when possible, else raw RLE. No dual bake-off.
     coded = _huffman_bytes(np.concatenate(planes, axis=0))
     if coded is not None:
-        huffman = bytearray(_HEADER.pack(_MAGIC, 3, _SAMPLING_444, quality, width, height))
-        huffman += coded
-        if len(huffman) < len(raw):
-            return bytes(huffman)
+        payload = bytearray(_HEADER.pack(_MAGIC, 3, sampling, quality, width, height))
+        payload += coded
+        return bytes(payload)
+    raw = bytearray(_HEADER.pack(_MAGIC, _VERSION, sampling, quality, width, height))
+    for plane in planes:
+        raw += _rle_encode(plane)
     return bytes(raw)
 
 
-def _pack_inter(planes: list[np.ndarray], ref: list[np.ndarray], height: int, width: int, quality: int) -> bytes:
-    raw = bytearray(_HEADER.pack(_MAGIC, 2, _SAMPLING_444, quality, width, height))
-    masks = bytearray()
-    changed_rows = []
+def _pack_inter(
+    planes: list[np.ndarray],
+    ref: list[np.ndarray],
+    height: int,
+    width: int,
+    quality: int,
+    sampling: int = _SAMPLING_DEFAULT,
+) -> tuple[bytes, list[np.ndarray]]:
+    """Pack an inter frame. Returns (payload, synced_planes).
+
+    Near-equal blocks are skipped and forced to the reference coeffs so the
+    encoder reference matches what the decoder keeps. Busy frames use Huffman
+    only; sparse frames use raw RLE — never both.
+    """
+    masks: list[np.ndarray] = []
+    changed_rows: list[np.ndarray] = []
+    synced: list[np.ndarray] = []
+    total_changed = 0
     for cur, prev in zip(planes, ref):
-        changed = np.any(cur != prev, axis=1)
-        masks += np.packbits(changed, bitorder="little").tobytes()
+        changed = _blocks_changed(cur, prev)
+        plane = cur.copy()
+        plane[~changed] = prev[~changed]
+        synced.append(plane)
+        masks.append(changed)
+        n_changed = int(changed.sum())
+        total_changed += n_changed
+        if n_changed:
+            changed_rows.append(cur[changed])
+
+    if total_changed >= _HUFFMAN_BUSY_BLOCKS and changed_rows:
+        coded = _huffman_bytes(np.concatenate(changed_rows, axis=0))
+        if coded is not None:
+            payload = bytearray(_HEADER.pack(_MAGIC, 4, sampling, quality, width, height))
+            for changed in masks:
+                payload += np.packbits(changed, bitorder="little").tobytes()
+            payload += coded
+            return bytes(payload), synced
+
+    raw = bytearray(_HEADER.pack(_MAGIC, 2, sampling, quality, width, height))
+    for cur, changed in zip(planes, masks):
         raw += np.packbits(changed, bitorder="little").tobytes()
         if np.any(changed):
             raw += _rle_encode(cur[changed])
-            changed_rows.append(cur[changed])
-    if changed_rows:
-        coded = _huffman_bytes(np.concatenate(changed_rows, axis=0))
-        if coded is not None:
-            huffman = bytearray(_HEADER.pack(_MAGIC, 4, _SAMPLING_444, quality, width, height))
-            huffman += masks
-            huffman += coded
-            if len(huffman) < len(raw):
-                return bytes(huffman)
-    return bytes(raw)
+    return bytes(raw), synced
 
 
 def _read_planes(data: bytes, ref: list[np.ndarray] | None) -> tuple[list[np.ndarray], int, int, int, int]:
@@ -821,18 +848,26 @@ def _read_planes(data: bytes, ref: list[np.ndarray] | None) -> tuple[list[np.nda
         if ref is None:
             raise ValueError("inter frame without a reference")
         planes = [plane.copy() for plane in ref]
-        selected = []
-        totals = []
-        for index, count in enumerate(counts):
-            nbytes = (count + 7) // 8
-            mask = np.unpackbits(np.frombuffer(data[offset:offset + nbytes], dtype=np.uint8), bitorder="little", count=count)
-            offset += nbytes
-            changed = mask.astype(bool)
-            n_changed = int(changed.sum())
-            selected.append(changed)
-            totals.append(n_changed)
         if version == 4:
-            rows, offset = _huffman_read_rows(data, offset, sum(totals)) if sum(totals) else (np.zeros((0, 64), np.int16), offset)
+            # Huffman inter: all plane masks, then one coefficient payload.
+            selected = []
+            totals = []
+            for index, count in enumerate(counts):
+                nbytes = (count + 7) // 8
+                mask = np.unpackbits(
+                    np.frombuffer(data[offset:offset + nbytes], dtype=np.uint8),
+                    bitorder="little",
+                    count=count,
+                )
+                offset += nbytes
+                changed = mask.astype(bool)
+                selected.append(changed)
+                totals.append(int(changed.sum()))
+            rows, offset = (
+                _huffman_read_rows(data, offset, sum(totals))
+                if sum(totals)
+                else (np.zeros((0, 64), np.int16), offset)
+            )
             at = 0
             for index, changed in enumerate(selected):
                 n_changed = int(changed.sum())
@@ -840,7 +875,16 @@ def _read_planes(data: bytes, ref: list[np.ndarray] | None) -> tuple[list[np.nda
                     planes[index][changed] = rows[at:at + n_changed]
                     at += n_changed
         else:
-            for index, changed in enumerate(selected):
+            # Raw RLE inter (v2): mask + RLE per plane, matching native append_changed.
+            for index, count in enumerate(counts):
+                nbytes = (count + 7) // 8
+                mask = np.unpackbits(
+                    np.frombuffer(data[offset:offset + nbytes], dtype=np.uint8),
+                    bitorder="little",
+                    count=count,
+                )
+                offset += nbytes
+                changed = mask.astype(bool)
                 n_changed = int(changed.sum())
                 if n_changed:
                     coeffs, offset = _rle_decode(buf, offset, n_changed)
@@ -858,14 +902,14 @@ class _PythonStream:
         self._dec_key: tuple[int, int, int, int] | None = None
 
     def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
-        planes, height, width, quality = _quantize_planes(rgb, quality)
-        intra = _pack_intra(planes, height, width, quality)
-        key = (height, width, quality, _SAMPLING_444)
+        # One pack per frame. Prefer inter after the first frame; intras/busy
+        # inters use Huffman, sparse inters use raw RLE.
+        planes, height, width, quality, sampling = _quantize_planes(rgb, quality)
+        key = (height, width, quality, sampling)
         if self._enc_ref is not None and self._enc_key == key:
-            inter = _pack_inter(planes, self._enc_ref, height, width, quality)
-            data = inter if len(inter) < len(intra) else intra
+            data, planes = _pack_inter(planes, self._enc_ref, height, width, quality, sampling)
         else:
-            data = intra
+            data = _pack_intra(planes, height, width, quality, sampling)
         self._enc_ref = planes
         self._enc_key = key
         return data
@@ -885,9 +929,9 @@ class StreamCodec:
     """Encoder or decoder for one session. The two directions do not share state.
 
     A server holds one and only encodes. A client holds another and only decodes.
-    The second frame of a still scene is the blocks that changed since the last
-    frame this object produced or consumed. A full intra frame is sent when it
-    is smaller, or when the size or quality changed.
+    The first frame (or a size/quality change) is a full intra (Huffman). Later
+    frames are inter: near-equal blocks are skipped; sparse frames use raw RLE
+    and busy frames use Huffman only.
     """
 
     def __init__(self, *, native: bool | None = None) -> None:

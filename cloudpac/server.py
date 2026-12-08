@@ -56,7 +56,7 @@ class StreamServer:
         host: str = "0.0.0.0",
         port: int = DEFAULT_PORT,
         fps: int = 30,
-        quality: int = 95,
+        quality: int = 80,
         deadline_ms: int = 100,
         game_name: str = "pacman",
         scheduler: str = "minimal",
@@ -172,19 +172,30 @@ class StreamServer:
         dt = 1.0 / self.fps
         next_t = time.monotonic()
         last_report = time.monotonic()
+        # Per-interval tick instrumentation (reset every report).
+        emu_ms: list[float] = []
+        encode_ms: list[float] = []
+        frame_bytes: list[int] = []
+        last_bytes: int | None = None
         try:
             while not reader_task.done():
+                t_emu = time.perf_counter()
                 source.step(state["held"])
+                emu_ms.append((time.perf_counter() - t_emu) * 1000.0)
                 if state["seq"] > state["applied_seq"]:
                     state["applied_seq"] = state["seq"]
                     input_status(state["seq"], "applied", source.tick)
                 queued = writer.transport.get_write_buffer_size()
                 netmon.note_queue(queued)
-                decision = scheduler.decide(netmon)
+                decision = scheduler.decide(netmon, last_bytes=last_bytes)
                 if not decision.send:
                     netmon.note_frame_dropped()
                 else:
+                    t_enc = time.perf_counter()
                     image = video.encode(source.render(), decision.quality)
+                    encode_ms.append((time.perf_counter() - t_enc) * 1000.0)
+                    frame_bytes.append(len(image))
+                    last_bytes = len(image)
                     header = FrameHeader(
                         tick=source.tick,
                         base_tick=source.tick,
@@ -204,7 +215,8 @@ class StreamServer:
                     s = netmon.sample().summary()
                     sch = scheduler.summary()
                     log.info(
-                        "sent=%d skipped=%d tick=%d rtt_ms=%s loss_pct=%s queue=%.0f%% scheduler=%s",
+                        "sent=%d skipped=%d tick=%d rtt_ms=%s loss_pct=%s queue=%.0f%% "
+                        "scheduler=%s emu_ms_p50=%s encode_ms_p50=%s bytes_p50=%s",
                         netmon.frames_sent_total,
                         sch["skipped"],
                         source.tick,
@@ -212,13 +224,26 @@ class StreamServer:
                         s["loss_pct"],
                         100.0 * netmon.queue_occupancy,
                         self.scheduler_mode,
+                        _p50(emu_ms),
+                        _p50(encode_ms),
+                        _p50(frame_bytes),
                     )
+                    emu_ms.clear()
+                    encode_ms.clear()
+                    frame_bytes.clear()
                     last_report = now
         finally:
             video.close()
             reader_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader_task
+
+
+def _p50(values: list[float] | list[int]) -> float | int | None:
+    if not values:
+        return None
+    mid = sorted(values)[len(values) // 2]
+    return round(mid, 2) if isinstance(mid, float) else mid
 
 
 def _game_name(source: str, rom: str | None) -> str:
@@ -235,7 +260,7 @@ def main() -> None:
     p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--quality", type=int, default=95, help="base intra quality 1-95 (scheduler may lower it)")
+    p.add_argument("--quality", type=int, default=80, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
     p.add_argument(
         "--scheduler",

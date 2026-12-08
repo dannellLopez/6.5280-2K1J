@@ -478,15 +478,9 @@ struct Encoder {
         }
     }
 
-    void encode(const uint8_t* rgb, int h, int w, std::vector<uint8_t>& out) {
+    // DCT/quantize into zz. When out != nullptr, also emit a raw RLE intra packet.
+    void encode(const uint8_t* rgb, int h, int w, std::vector<uint8_t>* out) {
         int ph = align_up(h), pw = align_up(w);
-        out.clear();
-        out.reserve(256 * 1024);
-        out.insert(out.end(), {'C', 'P', 'A', 'C', 1, static_cast<uint8_t>(sampling), static_cast<uint8_t>(quality)});
-        out.push_back(static_cast<uint8_t>(w >> 8));
-        out.push_back(static_cast<uint8_t>(w & 255));
-        out.push_back(static_cast<uint8_t>(h >> 8));
-        out.push_back(static_cast<uint8_t>(h & 255));
         int luma_blocks = 0, chroma_blocks = 0;
         block_counts(h, w, sampling, luma_blocks, chroma_blocks);
         zz.resize((luma_blocks + 2 * chroma_blocks) * 64);
@@ -500,9 +494,21 @@ struct Encoder {
         BandJob job{this, rgb, h, w, ph, pw};
         if (pool) pool->parallel(encode_band, &job);
         else encode_band(0, 1, &job);
-        rle_plane(zz.data(), luma_blocks, out);
-        rle_plane(zz.data() + luma_blocks * 64, chroma_blocks, out);
-        rle_plane(zz.data() + (luma_blocks + chroma_blocks) * 64, chroma_blocks, out);
+        if (!out) return;
+        out->clear();
+        out->reserve(256 * 1024);
+        out->insert(out->end(), {'C', 'P', 'A', 'C', 1, static_cast<uint8_t>(sampling), static_cast<uint8_t>(quality)});
+        out->push_back(static_cast<uint8_t>(w >> 8));
+        out->push_back(static_cast<uint8_t>(w & 255));
+        out->push_back(static_cast<uint8_t>(h >> 8));
+        out->push_back(static_cast<uint8_t>(h & 255));
+        rle_plane(zz.data(), luma_blocks, *out);
+        rle_plane(zz.data() + luma_blocks * 64, chroma_blocks, *out);
+        rle_plane(zz.data() + (luma_blocks + chroma_blocks) * 64, chroma_blocks, *out);
+    }
+
+    void encode(const uint8_t* rgb, int h, int w, std::vector<uint8_t>& out) {
+        encode(rgb, h, w, &out);
     }
 };
 
@@ -1187,17 +1193,34 @@ void write_header(std::vector<uint8_t>& out, int version, int quality, int w, in
     out.push_back(static_cast<uint8_t>(h & 255));
 }
 
-void append_changed(std::vector<uint8_t>& out, const int16_t* cur, const int16_t* ref, int nblocks) {
+constexpr int kBlockDiffL1 = 12;
+constexpr int kHuffmanBusyBlocks = 48;
+
+static int block_l1(const int16_t* a, const int16_t* b) {
+    int sum = 0;
+    for (int i = 0; i < 64; ++i) sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+    return sum;
+}
+
+// Marks blocks that differ by more than l1_thresh. Near-equal blocks are forced
+// back to ref so the encoder reference matches the decoder. Optionally appends
+// raw RLE for changed blocks (interleaved mask+RLE). Returns changed count.
+int append_changed(std::vector<uint8_t>& out, int16_t* cur, const int16_t* ref, int nblocks,
+                   bool write_rle = true, int l1_thresh = kBlockDiffL1) {
     int mask_bytes = (nblocks + 7) / 8;
     size_t mask_at = out.size();
     out.resize(mask_at + mask_bytes, 0);
     std::vector<int16_t> changed;
     for (int i = 0; i < nblocks; ++i) {
-        if (std::memcmp(cur + i * 64, ref + i * 64, 64 * sizeof(int16_t)) == 0) continue;
+        if (block_l1(cur + i * 64, ref + i * 64) <= l1_thresh) {
+            std::memcpy(cur + i * 64, ref + i * 64, 64 * sizeof(int16_t));
+            continue;
+        }
         out[mask_at + i / 8] = static_cast<uint8_t>(out[mask_at + i / 8] | (1u << (i % 8)));
         changed.insert(changed.end(), cur + i * 64, cur + i * 64 + 64);
     }
-    if (!changed.empty()) rle_plane(changed.data(), static_cast<int>(changed.size() / 64), out);
+    if (write_rle && !changed.empty()) rle_plane(changed.data(), static_cast<int>(changed.size() / 64), out);
+    return static_cast<int>(changed.size() / 64);
 }
 
 void apply_changed(const uint8_t* data, int len, int& offset, int16_t* plane, int nblocks) {
@@ -1295,15 +1318,19 @@ extern "C" {
 INTRA_EXPORT int intra_encode(const uint8_t* rgb, int width, int height, int quality, uint8_t* out, int out_cap) {
     try {
         if (!rgb || !out || width < 1 || height < 1 || out_cap < 1) return -1;
-        intra::native_prepare(quality);
-        std::vector<uint8_t> encoded;
-        intra::native_codec().enc->encode(rgb, height, width, encoded);
+        // Default stream/stateless encode: 4:2:0 + Huffman intra (one path).
+        intra::native_prepare(quality, intra::kSampling420);
+        intra::native_codec().enc->encode(rgb, height, width, nullptr);
+        const int16_t* zz = intra::native_codec().enc->zz.data();
         int luma = 0, chroma = 0;
-        intra::block_counts(height, width, intra::kSampling444, luma, chroma);
-        std::vector<uint8_t> huffman;
-        intra::write_header(huffman, 3, intra::clamp_quality(quality), width, height);
-        if (intra::huffman_encode_rows(intra::native_codec().enc->zz.data(), luma + 2 * chroma, huffman) && huffman.size() < encoded.size())
-            encoded.swap(huffman);
+        intra::block_counts(height, width, intra::kSampling420, luma, chroma);
+        int q = intra::clamp_quality(quality);
+        std::vector<uint8_t> encoded;
+        intra::write_header(encoded, 3, q, width, height, intra::kSampling420);
+        if (!intra::huffman_encode_rows(zz, luma + 2 * chroma, encoded)) {
+            encoded.clear();
+            intra::native_codec().enc->encode(rgb, height, width, &encoded);
+        }
         if (static_cast<int>(encoded.size()) > out_cap) return -1;
         std::memcpy(out, encoded.data(), encoded.size());
         return static_cast<int>(encoded.size());
@@ -1357,55 +1384,67 @@ INTRA_EXPORT int intra_stream_encode(intra_stream* handle, const uint8_t* rgb, i
     try {
         if (!handle || !rgb || !out || width < 1 || height < 1 || out_cap < 1) return -1;
         auto* stream = reinterpret_cast<intra::Stream*>(handle);
-        intra::native_prepare(quality);
-        stream->use_quality(quality);
-        std::vector<uint8_t> intra;
-        stream->enc->encode(rgb, height, width, intra);
-        const int16_t* zz = stream->enc->zz.data();
+        const int sampling = intra::kSampling420;
+        intra::native_prepare(quality, sampling);
+        stream->use_quality(quality, sampling);
         int luma = 0, chroma = 0;
-        intra::block_counts(height, width, intra::kSampling444, luma, chroma);
+        intra::block_counts(height, width, sampling, luma, chroma);
         int blocks = luma + 2 * chroma;
-        std::vector<uint8_t> chosen = intra;
         int q = intra::clamp_quality(quality);
-        std::vector<uint8_t> huffman_intra;
-        intra::write_header(huffman_intra, 3, q, width, height);
-        if (intra::huffman_encode_rows(zz, blocks, huffman_intra) && huffman_intra.size() < chosen.size())
-            chosen.swap(huffman_intra);
-        if (stream->have && stream->width == width && stream->height == height && stream->ref_quality == q && static_cast<int>(stream->ref.size()) == blocks * 64) {
-            std::vector<uint8_t> inter;
-            intra::write_header(inter, 2, q, width, height);
-            intra::append_changed(inter, zz, stream->ref.data(), luma);
-            intra::append_changed(inter, zz + luma * 64, stream->ref.data() + luma * 64, chroma);
-            intra::append_changed(inter, zz + (luma + chroma) * 64, stream->ref.data() + (luma + chroma) * 64, chroma);
-            if (inter.size() < chosen.size()) chosen.swap(inter);
-            std::vector<int16_t> changed;
-            auto take = [&](const int16_t* cur, const int16_t* ref, int n) {
-                for (int i = 0; i < n; ++i)
-                    if (std::memcmp(cur + i * 64, ref + i * 64, 64 * sizeof(int16_t)) != 0)
-                        changed.insert(changed.end(), cur + i * 64, cur + i * 64 + 64);
-            };
-            take(zz, stream->ref.data(), luma);
-            take(zz + luma * 64, stream->ref.data() + luma * 64, chroma);
-            take(zz + (luma + chroma) * 64, stream->ref.data() + (luma + chroma) * 64, chroma);
-            if (!changed.empty()) {
-                std::vector<uint8_t> hinter;
-                intra::write_header(hinter, 4, q, width, height);
-                intra::append_changed(hinter, zz, stream->ref.data(), luma);
-                // append_changed also writes the RLE. Rebuild masks only.
-                hinter.resize(11);
-                auto mask_only = [&](const int16_t* cur, const int16_t* ref, int n) {
+        const bool have_ref = stream->have && stream->width == width && stream->height == height
+            && stream->ref_quality == q && static_cast<int>(stream->ref.size()) == blocks * 64;
+        std::vector<uint8_t> chosen;
+        stream->enc->encode(rgb, height, width, nullptr);
+        int16_t* zz = stream->enc->zz.data();
+        if (have_ref) {
+            // First pass: classify + sync near-equal blocks; count changes (masks only).
+            std::vector<uint8_t> masks;
+            int n_changed = 0;
+            n_changed += intra::append_changed(masks, zz, stream->ref.data(), luma, false);
+            n_changed += intra::append_changed(masks, zz + luma * 64, stream->ref.data() + luma * 64, chroma, false);
+            n_changed += intra::append_changed(masks, zz + (luma + chroma) * 64,
+                                              stream->ref.data() + (luma + chroma) * 64, chroma, false);
+            if (n_changed >= intra::kHuffmanBusyBlocks) {
+                std::vector<int16_t> changed;
+                // zz already synced by append_changed; collect via mask bits.
+                size_t at = 0;
+                auto take_masked = [&](int16_t* cur, int n) {
                     int nbytes = (n + 7) / 8;
-                    size_t at = hinter.size();
-                    hinter.resize(at + nbytes, 0);
-                    for (int i = 0; i < n; ++i)
-                        if (std::memcmp(cur + i * 64, ref + i * 64, 64 * sizeof(int16_t)) != 0)
-                            hinter[at + i / 8] = static_cast<uint8_t>(hinter[at + i / 8] | (1u << (i % 8)));
+                    const uint8_t* mask = masks.data() + at;
+                    at += static_cast<size_t>(nbytes);
+                    for (int i = 0; i < n; ++i) {
+                        if ((mask[i / 8] & (1u << (i % 8))) == 0) continue;
+                        changed.insert(changed.end(), cur + i * 64, cur + i * 64 + 64);
+                    }
                 };
-                mask_only(zz, stream->ref.data(), luma);
-                mask_only(zz + luma * 64, stream->ref.data() + luma * 64, chroma);
-                mask_only(zz + (luma + chroma) * 64, stream->ref.data() + (luma + chroma) * 64, chroma);
-                if (intra::huffman_encode_rows(changed.data(), static_cast<int>(changed.size() / 64), hinter) && hinter.size() < chosen.size())
-                    chosen.swap(hinter);
+                take_masked(zz, luma);
+                take_masked(zz + luma * 64, chroma);
+                take_masked(zz + (luma + chroma) * 64, chroma);
+                intra::write_header(chosen, 4, q, width, height, sampling);
+                chosen.insert(chosen.end(), masks.begin(), masks.end());
+                if (changed.empty()
+                    || !intra::huffman_encode_rows(changed.data(), static_cast<int>(changed.size() / 64), chosen)) {
+                    chosen.clear();
+                    intra::write_header(chosen, 2, q, width, height, sampling);
+                    // Rebuild raw from already-synced zz / masks: rewrite with RLE.
+                    // zz is synced; re-run append with write_rle using ref (exact match now for skips).
+                    intra::append_changed(chosen, zz, stream->ref.data(), luma, true, 0);
+                    intra::append_changed(chosen, zz + luma * 64, stream->ref.data() + luma * 64, chroma, true, 0);
+                    intra::append_changed(chosen, zz + (luma + chroma) * 64,
+                                         stream->ref.data() + (luma + chroma) * 64, chroma, true, 0);
+                }
+            } else {
+                intra::write_header(chosen, 2, q, width, height, sampling);
+                intra::append_changed(chosen, zz, stream->ref.data(), luma, true, 0);
+                intra::append_changed(chosen, zz + luma * 64, stream->ref.data() + luma * 64, chroma, true, 0);
+                intra::append_changed(chosen, zz + (luma + chroma) * 64,
+                                     stream->ref.data() + (luma + chroma) * 64, chroma, true, 0);
+            }
+        } else {
+            intra::write_header(chosen, 3, q, width, height, sampling);
+            if (!intra::huffman_encode_rows(zz, blocks, chosen)) {
+                chosen.clear();
+                stream->enc->encode(rgb, height, width, &chosen);
             }
         }
         stream->ref.assign(zz, zz + blocks * 64);

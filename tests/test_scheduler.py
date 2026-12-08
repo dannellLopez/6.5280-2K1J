@@ -31,6 +31,16 @@ def test_minimal_lowers_quality_and_raises_deadline():
     assert not pressure.send and pressure.reason == "queue_pressure"
 
 
+def test_minimal_lowers_quality_when_last_frame_was_large():
+    sch = FrameScheduler(base_quality=80, base_deadline_ms=100, enabled=True)
+    calm = sch.decide(_mon(queue=0, rtt=40.0, loss=0.0), last_bytes=400)
+    assert calm.send and calm.quality == 80
+    busy = sch.decide(_mon(queue=0, rtt=40.0, loss=0.0), last_bytes=20_000)
+    assert busy.send and busy.quality == 55  # base - 25
+    mid = sch.decide(_mon(queue=0, rtt=40.0, loss=0.0), last_bytes=13_000)
+    assert mid.send and mid.quality == 65  # base - 15
+
+
 def test_loss_backoff_when_queue_also_elevated():
     sch = FrameScheduler(enabled=True)
     decision = sch.decide(_mon(queue=500, loss=30.0, rtt=30.0))

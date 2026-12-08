@@ -1,8 +1,8 @@
 """Minimal deadline / network-aware frame scheduler.
 
-Uses NetworkMonitor samples to choose intra-frame quality, a display deadline, and
-whether to send or skip the current tick. No speculative branches yet — that
-is the next layer.
+Uses NetworkMonitor samples (and optional last-frame size) to choose intra-frame
+quality, a display deadline, and whether to send or skip the current
+authoritative tick.
 """
 
 from __future__ import annotations
@@ -39,7 +39,12 @@ class FrameScheduler:
         self.sent = 0
         self.skipped = 0
 
-    def decide(self, netmon: NetworkMonitor) -> ScheduleDecision:
+    def decide(
+        self,
+        netmon: NetworkMonitor,
+        *,
+        last_bytes: int | None = None,
+    ) -> ScheduleDecision:
         self.decisions += 1
         sample = netmon.sample()
         if not self.enabled:
@@ -52,7 +57,7 @@ class FrameScheduler:
             self._count(decision)
             return decision
 
-        quality = self._quality_for(sample)
+        quality = self._quality_for(sample, last_bytes)
         deadline_ms = self._deadline_for(sample)
 
         if sample.queue_occupancy >= 1.0:
@@ -67,7 +72,7 @@ class FrameScheduler:
         self._count(decision)
         return decision
 
-    def _quality_for(self, sample: NetSample) -> int:
+    def _quality_for(self, sample: NetSample, last_bytes: int | None) -> int:
         q = self.base_quality
         loss = sample.loss_pct or 0.0
         occ = sample.queue_occupancy
@@ -77,6 +82,14 @@ class FrameScheduler:
             q = min(q, max(self.min_quality, self.base_quality - 20))
         if sample.rtt_ms is not None and sample.rtt_ms >= 120.0:
             q = min(q, max(self.min_quality, q - 10))
+        # Content / encode-size pressure from the previous sent frame.
+        if last_bytes is not None:
+            if last_bytes >= 18_000:
+                q = min(q, max(self.min_quality, self.base_quality - 25))
+            elif last_bytes >= 12_000:
+                q = min(q, max(self.min_quality, self.base_quality - 15))
+            elif last_bytes >= 8_000:
+                q = min(q, max(self.min_quality, self.base_quality - 10))
         return int(q)
 
     def _deadline_for(self, sample: NetSample) -> int:
