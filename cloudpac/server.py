@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import json
 import socket
 import time
 from pathlib import Path
@@ -27,6 +28,8 @@ from .protocol import (
     MSG_FEEDBACK,
     MSG_HELLO,
     MSG_INPUT,
+    MSG_INPUT_STATUS,
+    pack_message,
     PROTO_VERSION,
     FrameHeader,
     pack_frame,
@@ -95,7 +98,8 @@ class StreamServer:
         source = None
         try:
             msg_type, payload = await asyncio.wait_for(read_message(reader), timeout=10)
-            if msg_type != MSG_HELLO or unpack_hello(payload).get("proto") != PROTO_VERSION:
+            hello = unpack_hello(payload) if msg_type == MSG_HELLO else {}
+            if hello.get("proto") != PROTO_VERSION:
                 log.warning("bad handshake from %s", peer)
                 return
             source = self.source_factory()
@@ -104,10 +108,13 @@ class StreamServer:
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
                     fps=self.fps, codec="jpeg", controls=catalog.to_json(),
+                    input_status=True, scheduler=self.scheduler_mode, quality=self.quality,
+                    rom_sha256=getattr(getattr(source, '_game', None), '_rom_hash', None),
+                    worker_sha256=getattr(getattr(source, '_game', None), '_worker_hash', None),
                 )  # fmt: skip
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
-            await self._session(reader, writer, source)
+            await self._session(reader, writer, source, evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -118,10 +125,16 @@ class StreamServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _session(self, reader, writer, source: FrameSource) -> None:
+    async def _session(self, reader, writer, source: FrameSource, *, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
-        state = {"held": frozenset(), "seq": 0, "bye": False}
+        state = {"held": frozenset(), "seq": 0, "bye": False, "applied_seq": 0}
+
+        def input_status(seq, status, tick):
+            if not evaluation:
+                return
+            writer.write(pack_message(MSG_INPUT_STATUS, json.dumps(
+                {"seq": seq, "status": status, "tick": tick}).encode()))
         netmon = NetworkMonitor(MAX_BACKLOG_BYTES)
         scheduler = FrameScheduler(
             base_quality=self.quality,
@@ -134,7 +147,9 @@ class StreamServer:
                 msg_type, payload = await read_message(reader)
                 if msg_type == MSG_INPUT:
                     seq, _client_ts, ids = unpack_input(payload)
-                    if seq >= state["seq"]:
+                    if seq > state["seq"]:
+                        if state["seq"] > state["applied_seq"]:
+                            input_status(state["seq"], "superseded", source.tick)
                         state["seq"] = seq
                         state["held"] = normalize_held(catalog.mode, valid, ids)
                 elif msg_type == MSG_FEEDBACK:
@@ -159,6 +174,9 @@ class StreamServer:
         try:
             while not reader_task.done():
                 source.step(state["held"])
+                if state["seq"] > state["applied_seq"]:
+                    state["applied_seq"] = state["seq"]
+                    input_status(state["seq"], "applied", source.tick)
                 queued = writer.transport.get_write_buffer_size()
                 netmon.note_queue(queued)
                 decision = scheduler.decide(netmon)

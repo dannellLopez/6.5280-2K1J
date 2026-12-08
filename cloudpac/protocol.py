@@ -23,6 +23,8 @@ Message types
               Payload: last_tick:u32 frames:u32 bytes:u64 interval_ms:u32
               [echo_server_ts:f64]. The optional echo is the server_ts of the
               latest displayed frame so the server can estimate RTT.
+    INPUT_STATUS server -> client JSON: seq, status (applied|superseded), tick.
+              Optional evaluation events; HELLO advertises input_status=true.
     BYE       either direction, empty payload.
 
 FRAME header fields map onto the spec's "frames tagged with the starting game
@@ -53,6 +55,7 @@ MSG_INPUT = 2
 MSG_FRAME = 3
 MSG_FEEDBACK = 4
 MSG_BYE = 5
+MSG_INPUT_STATUS = 6  # JSON: seq, status (applied|superseded), tick
 
 FLAG_SPECULATIVE = 0x01
 

@@ -1,0 +1,215 @@
+# Evaluation
+
+Primary objective: reduce client input-to-presentation latency. Report latency,
+input coverage, smoothness, and bandwidth separately; do not combine them into
+an arbitrary QoE score. Audio is out of scope.
+
+## Record a session
+
+Start the server with the same ROM, frame rate, and quality for every comparison:
+
+```bash
+python -m cloudpac.server --source mgba --rom roms/game.gba --fps 60 \
+  --quality 80 --scheduler off
+```
+
+On the client:
+
+```bash
+python -m cloudpac.client --host SERVER_IP --windowed --duration 30 \
+  --evaluation captures/baseline/run-001.jsonl --run-label baseline \
+  --record captures/baseline/inputs.jsonl
+```
+
+Use a new log path for each run. The client writes JSONL events and a
+`run-001.summary.json` sidecar when it closes. The sidecar includes the exit
+reason; exclude disconnected, interrupted, or unexpectedly short runs from
+comparisons. `complete` means the log was closed normally, not that the workload
+completed successfully.
+
+For a single-command smoke test using the included test ROM:
+
+```bash
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 \
+  --windowed --duration 10 --replay traces/gba-evaluation.jsonl \
+  --evaluation captures/smoke.jsonl --run-label fixture
+```
+
+`traces/gba-evaluation.jsonl` uses GBA button IDs and includes presses, direction
+changes, and releases. It tests input delivery with the fixture; it is not a
+validated gameplay trace for arbitrary ROMs. Record a representative trace for
+the game being evaluated, including menu navigation and rapid changes. The
+existing `traces/example.jsonl` uses stub controls and is not a GBA trace.
+
+## Repeat and compare
+
+Keep the server running. Each client connection starts a new game session.
+Run five repetitions using a recorded trace:
+
+```bash
+python -m cloudpac.evaluation run --host SERVER_IP --runs 5 --duration 30 \
+  --replay captures/baseline/inputs.jsonl --windowed \
+  --output captures/baseline-repeats --label baseline
+```
+
+The output directory must be new. Keep trace events inside the requested duration.
+Omit `--windowed` for headless delivery tests. Headless runs report input-to-decode
+latency and **cannot measure experienced display latency**.
+
+Repeat with `--scheduler minimal`, using a different output directory and label.
+Later, add the speculative implementation as another mode. Compare modes using
+the same trace, network profile, ROM, frame rate, and machine configuration.
+Run one client at a time. Alternate mode order across repeated experiments.
+
+Regenerate reports from any collection of logs:
+
+```bash
+python -m cloudpac.evaluation report captures/baseline-repeats/run-*.jsonl \
+  --output captures/baseline-report
+```
+
+Reports contain one row per run in CSV and detailed JSON. Report median and p95
+latency per run and variation across runs. Do not average p95 values and label
+that number a pooled p95. Include input response counts and unmeasured inputs
+beside latency results. Use longer representative traces for final results;
+a smoke test has too few inputs for a reliable tail-latency estimate.
+
+## Metrics and interpretation
+
+| Output | Definition |
+| --- | --- |
+| `input_to_presentation_ms` | Input timestamp to return from `pygame.display.flip()` for the first presented frame carrying exactly that input sequence; nearest-rank p50/p95/p99 and maximum. GUI only. |
+| `input_to_decode_ms` | Input timestamp to completion of decoding the first frame carrying exactly that sequence. Available headlessly. |
+| `inputs_superseded_before_step` | Server confirms a newer input replaced this input before simulation applied it. |
+| `inputs_applied_without_decode` | Server confirms application, but no frame with that sequence was decoded before session end. |
+| `inputs_applied_without_presentation` | Server confirms application, but no matching frame was presented. GUI only. |
+| `inputs_unconfirmed` | Neither application/supersession nor a matching decoded frame was observed. Includes inputs still in flight at exit. |
+| `decoded_fps`, `presented_fps` | Decoded or newly presented game ticks divided by connected session time. Presenting the same tick repeatedly does not increase presented FPS. |
+| `presentation_interval_ms` | Time between newly presented game ticks. GUI only. |
+| `stall_count`, `stall_excess_ms` | Gaps longer than 100 ms and their excess beyond 100 ms. Includes a frozen final frame through session end; excludes initial startup. GUI only. |
+| `first_presentation_ms` | Session start to first presented frame; report startup separately. |
+| `decode_time_ms` | Time spent decoding each authoritative frame. |
+| `application_kbit_s` | Received FRAME messages, including their protocol headers, divided by session duration. Excludes TCP/IP, input, status, and feedback overhead. |
+
+All durations use the client's monotonic clock. No clock synchronization is
+needed for input-to-decode/presentation latency. GUI input timing begins when
+an event is handled, before handoff to the networking thread; replay timing
+begins when the event is emitted. Presentation timing is a software proxy:
+it excludes physical keyboard delay, event waiting before handling, compositor
+latency, and monitor scanout. It is not button-to-photon latency.
+
+A matching input sequence proves the frame was simulated with that held-button
+state. It does not prove pixels changed: an action may be blocked by a wall or
+ignored by a menu. Validate visible responses with the test ROM and manual
+gameplay. Do not claim automatic detection of visible gameplay response.
+
+The legacy console/HUD `input_to_frame_ms` remains a decode metric, not a display
+metric. Evaluation mode fixes its old attribution behavior: a later frame no
+longer counts all earlier pending inputs as answered.
+
+## Logging and reproducibility
+
+Events are `session`, `input`, `input_status`, `received`, `decoded`, `presented`,
+and `end`. Time `t` is seconds since the evaluation session began. Correlate by
+input sequence and game tick, not by cross-machine wall clocks. The server sends
+optional input-status events only when the client requests evaluation.
+
+Session metadata records the profile label, client platform/Python, client Git
+revision and dirty flag, trace hash (for replay), requested duration, server
+HELLO configuration, and ROM/worker hashes for mGBA. Also save the server Git
+revision, any uncommitted diff, network commands/counters, hardware, display
+refresh rate, and mGBA library version alongside final experiments. A label is
+only a label: it does not apply or verify a network profile.
+
+Record all compared modes with evaluation enabled, since logging and status
+messages have overhead. Session FPS includes GUI startup; input percentiles
+include all emitted inputs without an implicit warmup exclusion. Place gameplay
+inputs after startup/menu navigation when designing the final trace, and retain
+the raw events for explicitly defined analysis windows.
+
+Current netmon feedback is not ground truth for network experiments: its RTT
+estimate includes frame age, its loss estimate compares frame counts in
+unaligned intervals over TCP, and its uplink-named bandwidth field counts
+server-sent bytes. Do not report those as measured packet loss, pure RTT, or
+uplink throughput. Client evaluation does not use those estimates for latency.
+
+## Network control: Linux server egress
+
+Use server-side `tc`/`netem` for the first experiments. This requires no Mininet
+or client changes. Apply a fixed profile before a run and remove it afterward.
+The profile below caps **server-to-client IPv4 TCP traffic from port 5280** and
+adds delay in that direction. Uplink remains unchanged. Added downlink delay
+increases the application round trip but does not create a symmetric RTT.
+TCP ACKs for client inputs also leave this server port and follow the filter.
+
+On the Linux VM, find the interface used to reach the client:
+
+```bash
+ip route get CLIENT_IP
+# Set this to the interface shown after "dev":
+GAME_IFACE=ens4
+tc qdisc show dev "$GAME_IFACE"
+```
+
+Use a dedicated test VM/interface with no custom root traffic-control policy.
+The following installs a root scheduler; do not overwrite an existing custom
+policy. Nonmatching traffic uses the unshaped default band.
+
+Example profile: 5 Mbit/s capacity, 80 ms added downlink delay, 100-packet queue:
+
+```bash
+sudo tc qdisc add dev "$GAME_IFACE" root handle 1: prio bands 3 \
+  priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+sudo tc qdisc add dev "$GAME_IFACE" parent 1:3 handle 30: \
+  netem delay 80ms rate 5mbit limit 100
+sudo tc filter add dev "$GAME_IFACE" protocol ip parent 1: prio 1 u32 \
+  match ip protocol 6 0xff match ip sport 5280 0xffff flowid 1:3
+```
+
+Inspect counters before and after a session:
+
+```bash
+tc -s qdisc show dev "$GAME_IFACE"
+tc -s filter show dev "$GAME_IFACE" parent 1:
+```
+
+Confirm traffic reaches `30:`. Port-filtered shaping does not affect ICMP ping,
+so ping alone cannot validate added delay. Compare sparse-input response latency
+against an unshaped baseline at ample bandwidth; use qdisc counters and a
+saturating game stream to check the rate cap. If the stream sends less than the
+cap, observed goodput will be lower. The 100-packet limit includes delayed
+packets; record it because queueing and drops affect results. `netem` rate timing
+is approximate and may be bursty; verify on the VM before collecting results.
+Avoid other traffic during measurements.
+
+Remove the experiment's root scheduler when finished:
+
+```bash
+sudo tc qdisc del dev "$GAME_IFACE" root handle 1:
+```
+
+For another profile, remove this setup and reapply the full command set with new
+values. Start with unshaped and 40/80/120 ms added downlink delay at ample rate,
+then sweep rate below/near/above the observed baseline demand at a fixed delay.
+Keep physical-path conditions separate from the added impairment. Two-sided
+shaping, jitter, and loss experiments are deferred.
+
+References: [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html),
+[PRIO](https://man7.org/linux/man-pages/man8/tc-prio.8.html),
+[u32 filtering](https://man7.org/linux/man-pages/man8/tc-u32.8.html).
+
+## Deferred work
+
+1. Define speculative branch identity, input-to-tick mapping, and confirmation /
+   correction messages.
+2. Compute a bounded set of future input paths using spare compute and network
+   capacity; preserve authoritative frame priority and bound retained states.
+3. Cache predictions at the client, select on input, and fall back or correct
+   when predictions are invalid.
+4. Extend evaluation with useful prediction hits, correction rate/duration,
+   matched-reference image quality, and server compute/memory costs. Compare
+   fixed, adaptive, and speculative modes under identical conditions.
+
+These steps are planned, not implemented by the evaluation tooling. This first
+version measures authoritative input/presentation latency, delivery, smoothness,
+and frame bandwidth; it does not claim a complete perceptual QoE model.

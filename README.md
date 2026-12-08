@@ -57,6 +57,11 @@ python -m cloudpac.client --host <SERVER_IP> --headless --replay traces/example.
 pytest
 ```
 
+## Evaluation
+
+See [evaluation instructions](docs/evaluation.md) for latency logging, repeated
+runs, CSV/JSON reports, and Linux server-side rate/delay controls.
+
 ## Play a GBA ROM
 
 Place your GBA ROM at `roms/game.gba`. Build the mGBA

@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import json
 import random
 import socket
 import statistics
@@ -26,10 +27,12 @@ import numpy as np
 
 from . import DEFAULT_PORT
 from .codec import decode_frame
+from .evaluation import Evaluation
 from .controls import Controls
 from .protocol import (
     MSG_BYE,
     MSG_FRAME,
+    MSG_INPUT_STATUS,
     MSG_HELLO,
     PROTO_VERSION,
     Feedback,
@@ -90,8 +93,12 @@ class StreamClient:
     """Network side of the client. All coroutines run on one asyncio loop;
     `send_buttons_threadsafe` may be called from any thread (e.g. a GUI thread)."""
 
-    def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
+    def __init__(self, host: str, port: int = DEFAULT_PORT, *, evaluation=None, run_label="unspecified", mode="headless", workload=None) -> None:
         self.host, self.port = host, port
+        self.evaluation = None
+        self._evaluation_path = evaluation
+        self._evaluation_metadata = {"label": run_label, "mode": mode, "host": host,
+                                     "port": port, "workload": workload}
         self.params: dict = {}
         self.controls = Controls("select_one", ())
         self.latest: tuple[FrameHeader, np.ndarray] | None = None
@@ -123,7 +130,7 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client"))
+        self._writer.write(pack_hello(client="cloudpac-client", evaluation=bool(self._evaluation_path)))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -147,6 +154,9 @@ class StreamClient:
         self.stats = Stats()
         self.telemetry = Telemetry()
         self._t0 = time.monotonic()
+        if self._evaluation_path:
+            self.evaluation = Evaluation(self._evaluation_path, {
+                **self._evaluation_metadata, "server": self.params})
         return self.params
 
     async def run(self) -> None:
@@ -158,6 +168,9 @@ class StreamClient:
                 msg_type, payload = await read_message(self._reader)
                 if msg_type == MSG_FRAME:
                     self._on_frame(*unpack_frame(payload), nbytes=len(payload))
+                elif msg_type == MSG_INPUT_STATUS and self.evaluation:
+                    event = json.loads(payload)
+                    self.evaluation.emit('input_status', **event)
                 elif msg_type == MSG_BYE:
                     break
                 # Unknown types are ignored so a newer server can add messages.
@@ -172,17 +185,29 @@ class StreamClient:
         now = time.monotonic()
         self.stats.frames += 1
         self.stats.bytes += nbytes
+        if self.evaluation:
+            self.evaluation.emit('received', stamp=now, tick=header.tick,
+                                 input_seq=header.input_seq, bytes=nbytes + 5,
+                                 speculative=header.speculative)
         # Speculative frames are tagged in the protocol. Show only confirmed ones
         # so a later server can send branches without the picture jumping ahead.
         if header.speculative:
             return
         rgb = decode_frame(image)
+        decoded_at = time.monotonic()
+        if self.evaluation:
+            self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
+                                 input_seq=header.input_seq, decode_ms=(decoded_at - now) * 1000)
         self.latest = (header, rgb)
         self.telemetry.note_frame(now)
         with self._lock:
-            done = [s for s in self._pending if s <= header.input_seq]
-            for s in done:
-                self.stats.latencies_ms.append((now - self._pending.pop(s)) * 1000)
+            # Only the exact sequence is known to have produced this frame.
+            # Older pending inputs may have been superseded before simulation.
+            stamp = self._pending.get(header.input_seq)
+            if stamp is not None:
+                self.stats.latencies_ms.append((decoded_at - stamp) * 1000)
+            for seq in [s for s in self._pending if s <= header.input_seq]:
+                self._pending.pop(seq)
 
     async def _feedback_loop(self, interval: float = 1.0) -> None:
         last_frames, last_bytes, last_t = 0, 0, time.monotonic()
@@ -211,6 +236,8 @@ class StreamClient:
             seq = self._seq
             t = stamp if stamp is not None else time.monotonic()
             self._pending[seq] = t
+        if self.evaluation:
+            self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids)
         self.recorded_inputs.append((t - self._t0, ids))
         self._writer.write(pack_input(seq, ids, time.time()))
 
@@ -220,7 +247,9 @@ class StreamClient:
         stamp = time.monotonic()
         self._loop.call_soon_threadsafe(self.send_buttons, ids, stamp)
 
-    async def close(self) -> None:
+    async def close(self, reason="closed") -> None:
+        if self.evaluation:
+            self.evaluation.close(reason)
         if self._writer is None:
             return
         with contextlib.suppress(Exception):
@@ -247,8 +276,19 @@ async def _drive_inputs(client: StreamClient, args: argparse.Namespace) -> None:
             await asyncio.sleep(0.4)
 
 
+def _make_client(args, mode):
+    workload = {"replay": args.replay, "random_inputs": args.random_inputs, "seed": args.seed,
+                "requested_duration_s": args.duration}
+    if args.replay:
+        import hashlib
+        from pathlib import Path
+        workload["trace_sha256"] = hashlib.sha256(Path(args.replay).read_bytes()).hexdigest()
+    return StreamClient(args.host, args.port, evaluation=getattr(args, 'evaluation', None),
+                        run_label=getattr(args, 'run_label', 'unspecified'), mode=mode, workload=workload)
+
+
 async def run_headless(args: argparse.Namespace) -> dict:
-    client = StreamClient(args.host, args.port)
+    client = _make_client(args, "headless")
     params = await client.connect()
     print(f"connected: {params}")
     run_task = asyncio.create_task(client.run())
@@ -267,7 +307,7 @@ async def run_headless(args: argparse.Namespace) -> dict:
         print(f"saved last frame to {args.screenshot}")
     if args.record:
         save_trace(args.record, client.recorded_inputs)
-    await client.close()
+    await client.close(reason="disconnected" if run_task.done() else "duration")
     run_task.cancel()
     return summary
 
@@ -283,7 +323,7 @@ def run_gui(args: argparse.Namespace) -> dict:
     except ImportError:
         raise SystemExit("pygame is required for the window client: pip install pygame (or use --headless)")
 
-    client = StreamClient(args.host, args.port)
+    client = _make_client(args, "gui")
     loop = asyncio.new_event_loop()
     ready = threading.Event()
     error: list[BaseException] = []
@@ -353,13 +393,16 @@ def run_gui(args: argparse.Namespace) -> dict:
     frame_surf = None
     deadline = None if args.duration is None else time.monotonic() + args.duration
     running = True
+    end_reason = "disconnected"
     try:
         while running and client.closed is not None and not client.closed.is_set():
             if deadline is not None and time.monotonic() >= deadline:
+                end_reason = "duration"
                 break
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     running = False
+                    end_reason = "user_quit"
                 elif event.type == pygame.KEYDOWN and not getattr(event, "repeat", False):
                     # Backtick cycles HUD. F3 often stolen by macOS Mission Control.
                     if event.key in (pygame.K_BACKQUOTE, pygame.K_F3):
@@ -440,6 +483,9 @@ def run_gui(args: argparse.Namespace) -> dict:
                 font=hud_font,
             )
             pygame.display.flip()
+            # Timestamp the frame actually blitted, not a newer network frame.
+            if latest and frame_surf is not None and client.evaluation:
+                client.evaluation.present(latest[0])
             clock.tick(60)
     finally:
         if args.screenshot and screen is not None:
@@ -447,7 +493,10 @@ def run_gui(args: argparse.Namespace) -> dict:
 
             Image.fromarray(pygame.surfarray.array3d(screen).transpose(1, 0, 2)).save(args.screenshot)
         pygame.quit()
-        fut = asyncio.run_coroutine_threadsafe(client.close(), loop)
+        # The network loop may already have stopped after a disconnect.
+        if client.evaluation:
+            client.evaluation.close(end_reason)
+        fut = asyncio.run_coroutine_threadsafe(client.close(reason=end_reason), loop)
         with contextlib.suppress(Exception):
             fut.result(timeout=2)
     if args.record:
@@ -469,6 +518,8 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--record", help="write the buttons sent to this trace file")
     p.add_argument("--screenshot", help="save the last frame (headless) or the window (GUI) to this PNG")
+    p.add_argument("--evaluation", help="write evaluation JSONL and a .summary.json sidecar (new path)")
+    p.add_argument("--run-label", default="unspecified", help="experiment/network profile label")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)

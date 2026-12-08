@@ -109,6 +109,8 @@ def main() -> None:
     p.add_argument("--random-inputs", action="store_true", help="press random buttons from the catalog")
     p.add_argument("--replay", help="play a trace file through the client")
     p.add_argument("--record", help="write the buttons the client sends")
+    p.add_argument("--evaluation", help="write client evaluation JSONL and summary")
+    p.add_argument("--run-label", default="unspecified")
     p.add_argument("--screenshot", help="headless: save the last frame to this PNG")
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--source", choices=["stub", "mame", "mgba"], default=None)
@@ -120,7 +122,9 @@ def main() -> None:
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
-    client_args: list[str] = []
+    client_args: list[str] = ["--run-label", args.run_label]
+    if args.evaluation:
+        client_args += ["--evaluation", args.evaluation]
     if args.headless:
         client_args.append("--headless")
     if args.windowed:
