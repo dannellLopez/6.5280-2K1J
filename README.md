@@ -3,8 +3,8 @@
 A server hosts a game (simplified to pacman), captures a frame every tick, encodes it and
 streams it over the network. A thin client on the player's machine displays the
 frames and sends button presses back. A **minimal** deadline/network-aware frame
-scheduler can lower JPEG quality and skip sends under congestion (`--scheduler minimal`).
-Speculative rendering and richer adaptive pacing are still future work.
+scheduler can lower codec quality and skip sends under congestion (`--scheduler minimal`).
+An opt-in speculative renderer sends alternative next frames for local input previews.
 
 ![stub frame](docs/stub-frame.png)
 
@@ -46,6 +46,32 @@ to test locally. This launches both the server and client processes.
 
 The client needs `numpy`, `Pillow` and `pygame`; the server only `numpy` and `Pillow`.
 
+### Speculative input previews
+
+```bash
+python -m cloudpac.play --speculative-branches 4
+```
+
+For remote play, pass the same flag to `cloudpac.server` and connect with the
+usual client. The default branch count is zero. Four covers the stub's four
+directions. For mGBA, the first four entries are also directions. Larger counts
+include more single-button inputs in catalog order, followed by release. Button
+combinations still run through normal authoritative simulation.
+
+After sending a confirmed frame the server restores the same snapshot for each
+alternative and simulates one tick. It sends a patch covering changed codec
+blocks. It rotates branch priority and stops starting branches when the socket
+has queued data or the next tick is due. One simulation or encode can overrun
+the tick budget. The client selects a matching patch for its next input while
+the base frame is current, including patches arriving while the input is
+pending. Each confirmed frame replaces the preview, even at the same tick.
+
+To compare, run a fixed replay with and without the flag. Headless summaries
+report confirmed FPS, total bandwidth, previewed inputs, input-to-preview-ready
+time and input-to-confirmed-frame time. A preview can depict the same pixels
+during a freeze or a blocked move. GUI evaluation also reports
+`input_to_preview_presentation_ms` for previews that reached a display flip.
+
 ### Headless client, traces and tests
 
 ```bash
@@ -60,7 +86,8 @@ pytest
 ## Evaluation
 
 See [evaluation instructions](docs/evaluation.md) for latency logging, repeated
-runs, CSV/JSON reports, and Linux server-side rate/delay controls.
+runs, CSV/JSON reports, and Linux server-side rate/delay controls
+(`tools/netem.sh` named `tc`/`netem` profiles on the VM).
 
 ## Play a GBA ROM
 
@@ -73,7 +100,7 @@ Run these commands from the repository directory.
 ```bash
 source .venv/bin/activate
 python -m cloudpac.server --host 0.0.0.0 --port 5280 \
-  --source mgba --rom roms/game.gba --fps 60
+  --source mgba --rom roms/game.gba --fps 30
 ```
 
 **Client window:**
@@ -98,7 +125,7 @@ A GCP VM runs the server so we can measure real network RTTs.
 
 - **Host:** `136.70.204.5:5280`, VM `cloudpac-east` in `us-east4-a`, GCP project `cloudpac-65280-kp`.
 - TODO: the source should play the pacman rom
-- **Source:** `mgba` with `tests/fixtures/test.gba` at 60 fps, run as the `cloudpac` systemd service.
+- **Source:** `mgba` with `tests/fixtures/test.gba` at 30 fps, run as the `cloudpac` systemd service.
 - **Connect:**
 
 ```bash
@@ -144,7 +171,7 @@ TCP write-buffer occupancy vs `MAX_BACKLOG_BYTES`. Logged as `netmon ...`.
 
 ### Codebase layout for Cloudpac
 
-- `cloudpac/sources/base.py` — `FrameSource`: `controls / reset / step(held button ids) / render / snapshot / restore`. The only thing the server knows about the game. Speculation will use `snapshot()` → `step(guessed inputs)` → `render()` → `restore()`.
+- `cloudpac/sources/base.py` — `FrameSource`: `controls / reset / step(held button ids) / render / snapshot / restore`. The only thing the server knows about the game. Speculation uses `snapshot()` → `step(guessed inputs)` → `render()` → `restore()`.
 - `cloudpac/sources/stub_pacman.py` — default, ROM-free Pac-Man-like game (own maze/sprites, 2 ghosts, lives, score).
 - `cloudpac/sources/mame.py` — placeholder for an emulator-backed source; raises `NotImplementedError`.
 - `cloudpac/protocol.py` — wire format (length-prefixed binary messages over one TCP connection; documented at the top of the file). INPUT carries a set of button ids. HELLO carries the control catalog. Unknown keys, unknown message types, and trailing payload bytes are ignored.
@@ -166,9 +193,9 @@ On macOS the same script works; with a working Homebrew mGBA library you can
 instead use `make MGBA_PREFIX=/opt/homebrew`.
 
 ```bash
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30
 # No window: run the complete server/client path for five seconds
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 --headless --duration 5 --random-inputs
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30 --headless --duration 5 --random-inputs
 pytest
 ```
 

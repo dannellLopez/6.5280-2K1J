@@ -9,7 +9,7 @@ an arbitrary QoE score. Audio is out of scope.
 Start the server with the same ROM, frame rate, and quality for every comparison:
 
 ```bash
-python -m cloudpac.server --source mgba --rom roms/game.gba --fps 60 \
+python -m cloudpac.server --source mgba --rom roms/game.gba --fps 30 \
   --quality 80 --scheduler off
 ```
 
@@ -30,7 +30,7 @@ completed successfully.
 For a single-command smoke test using the included test ROM:
 
 ```bash
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 60 \
+python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30 \
   --windowed --duration 10 --replay traces/gba-evaluation.jsonl \
   --evaluation captures/smoke.jsonl --run-label fixture
 ```
@@ -137,62 +137,75 @@ uplink throughput. Client evaluation does not use those estimates for latency.
 
 Use server-side `tc`/`netem` for the first experiments. This requires no Mininet
 or client changes. Apply a fixed profile before a run and remove it afterward.
-The profile below caps **server-to-client IPv4 TCP traffic from port 5280** and
-adds delay in that direction. Uplink remains unchanged. Added downlink delay
-increases the application round trip but does not create a symmetric RTT.
-TCP ACKs for client inputs also leave this server port and follow the filter.
+Profiles shape **server-to-client IPv4 TCP traffic from port 5280**. Uplink
+remains unchanged. Added downlink delay increases the application round trip but
+does not create a symmetric RTT. TCP ACKs for client inputs also leave this
+server port and follow the filter. **macOS loopback cannot use this path** —
+run impairments on the Linux VM.
 
-On the Linux VM, find the interface used to reach the client:
+### Helper script
 
 ```bash
+# On the VM, from the repo root:
+chmod +x tools/netem.sh
+tools/netem.sh list
+
+# Interface that reaches the client (or export GAME_IFACE=ens4):
 ip route get CLIENT_IP
-# Set this to the interface shown after "dev":
-GAME_IFACE=ens4
-tc qdisc show dev "$GAME_IFACE"
+
+sudo tools/netem.sh apply delay80 --iface ens4
+tools/netem.sh status --iface ens4
+
+# After the run:
+sudo tools/netem.sh clear --iface ens4
+# or: sudo tools/netem.sh apply unshaped --iface ens4
 ```
+
+Named profiles (see `tools/netem.sh list`):
+
+| Profile | Impairment |
+| --- | --- |
+| `unshaped` | clear qdisc |
+| `delay40` / `delay80` / `delay120` | added downlink delay |
+| `rate1m` / `rate2m` / `rate5m` | downlink rate cap |
+| `delay80_rate5m` / `delay80_rate2m` | delay + rate |
+| `jitter20` | 80 ms ± 20 ms uniform |
+| `loss1` / `loss3` / `delay80_loss1` | packet loss (± delay) |
 
 Use a dedicated test VM/interface with no custom root traffic-control policy.
-The following installs a root scheduler; do not overwrite an existing custom
-policy. Nonmatching traffic uses the unshaped default band.
-
-Example profile: 5 Mbit/s capacity, 80 ms added downlink delay, 100-packet queue:
+The helper installs a root `prio` qdisc; nonmatching traffic stays unshaped.
+Confirm counters move on handle `30:`:
 
 ```bash
-sudo tc qdisc add dev "$GAME_IFACE" root handle 1: prio bands 3 \
-  priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-sudo tc qdisc add dev "$GAME_IFACE" parent 1:3 handle 30: \
-  netem delay 80ms rate 5mbit limit 100
-sudo tc filter add dev "$GAME_IFACE" protocol ip parent 1: prio 1 u32 \
-  match ip protocol 6 0xff match ip sport 5280 0xffff flowid 1:3
+tools/netem.sh status --iface ens4
 ```
 
-Inspect counters before and after a session:
+Port-filtered shaping does not affect ICMP ping, so ping alone cannot validate
+added delay. Compare sparse-input response latency against an unshaped baseline
+at ample bandwidth; use qdisc counters and a saturating game stream to check the
+rate cap. If the stream sends less than the cap, observed goodput will be lower.
+The 100-packet `limit` includes delayed packets; record it because queueing and
+drops affect results. `netem` rate timing is approximate and may be bursty.
+Avoid other traffic during measurements. Two-sided (client uplink) shaping is
+still out of scope.
+
+### Suggested sweep matrix
+
+Keep ROM, FPS, quality, scheduler mode, and replay trace fixed. Alternate mode
+order across repetitions. Record the profile name in `--run-label`.
+
+1. **Delay sweep** (ample rate): `unshaped`, `delay40`, `delay80`, `delay120`
+2. **Rate sweep** (fixed delay): `delay80`, `delay80_rate5m`, `delay80_rate2m`, then `rate2m` alone if useful
+3. **Loss / jitter** (optional): `delay80_loss1`, `jitter20`
+
+Example one-cell run on the VM after `apply delay80`:
 
 ```bash
-tc -s qdisc show dev "$GAME_IFACE"
-tc -s filter show dev "$GAME_IFACE" parent 1:
+python -m cloudpac.evaluation run --host 127.0.0.1 --runs 5 --duration 30 \
+  --replay captures/baseline/inputs.jsonl \
+  --output captures/net-delay80 --label delay80
+sudo tools/netem.sh clear --iface ens4
 ```
-
-Confirm traffic reaches `30:`. Port-filtered shaping does not affect ICMP ping,
-so ping alone cannot validate added delay. Compare sparse-input response latency
-against an unshaped baseline at ample bandwidth; use qdisc counters and a
-saturating game stream to check the rate cap. If the stream sends less than the
-cap, observed goodput will be lower. The 100-packet limit includes delayed
-packets; record it because queueing and drops affect results. `netem` rate timing
-is approximate and may be bursty; verify on the VM before collecting results.
-Avoid other traffic during measurements.
-
-Remove the experiment's root scheduler when finished:
-
-```bash
-sudo tc qdisc del dev "$GAME_IFACE" root handle 1:
-```
-
-For another profile, remove this setup and reapply the full command set with new
-values. Start with unshaped and 40/80/120 ms added downlink delay at ample rate,
-then sweep rate below/near/above the observed baseline demand at a fixed delay.
-Keep physical-path conditions separate from the added impairment. Two-sided
-shaping, jitter, and loss experiments are deferred.
 
 References: [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html),
 [PRIO](https://man7.org/linux/man-pages/man8/tc-prio.8.html),
