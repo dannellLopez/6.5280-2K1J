@@ -4,22 +4,23 @@ frame without decoding another.
 Pipeline, in order:
 
 1. RGB to YCbCr.
-2. 4:2:0 chroma (2x2 box average). Luma stays full resolution.
-3. 8x8 DCT on each plane, then JPEG quantization scaled by `quality`.
-4. Zigzag order and run-length encoding of the zeros. No Huffman yet.
+2. 4:4:4 chroma (sampling 0). Sampling 1 is the older 4:2:0 layout and still decodes.
+3. 8x8 DCT on each plane. Color uses the luma quantizer at 4:4:4, scaled by `quality`.
+4. Zigzag order, run-length encoding, then Huffman when that is smaller.
+   A session also skips 8x8 blocks that match the previous frame.
 
 Wire format, big-endian:
 
     magic     4s   b"CPAC"
-    version   u8   1
-    sampling  u8   1 (4:2:0)
+    version   u8   1 raw intra, 2 raw difference, 3 Huffman intra, 4 Huffman difference
+    sampling  u8   0 (4:4:4) or 1 (4:2:0)
     quality   u8   1..95, the quantizer scale
     width     u16
     height    u16
 
-Then planes Y, Cb, Cr. The frame is edge-padded to a multiple of 16. Y is
-split into 8x8 blocks in row-major order. Cb and Cr are the subsampled planes,
-also in 8x8 blocks. Each block is:
+Then planes Y, Cb, Cr. The frame is edge-padded to a multiple of 16. Each plane
+is split into 8x8 blocks in row-major order. At 4:4:4 the color planes are full
+resolution; at 4:2:0 they are 2x2 box-averaged. Each block is:
 
     dc_delta  i16  difference from the previous DC in this plane
     (zero_run u8, amplitude i16) for each later nonzero zigzag coefficient
@@ -32,14 +33,129 @@ the nearest integer after dividing by the quant table.
 from __future__ import annotations
 
 import array
+import ctypes
 import struct
+import sys
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
 CODEC_ID = "intra1"
+
+
+def _native_library():
+    """Load the native codec when it has been built.
+
+    Windows: native/intra.dll
+    macOS:   native/libintra.dylib
+    Linux:   native/libintra.so
+
+    From the repo root::
+
+        c++ -O3 -shared -std=c++17 -DINTRA_BUILD -I native -o native/libintra.dylib native/intra.cpp
+
+    On Windows the output name is native/intra.dll. INTRA_THREADS sets the
+    worker count (default 8).
+    """
+    if sys.platform == "win32":
+        filename = "intra.dll"
+    elif sys.platform == "darwin":
+        filename = "libintra.dylib"
+    else:
+        filename = "libintra.so"
+    path = Path(__file__).resolve().parent.parent / "native" / filename
+    if not path.is_file():
+        return None
+    lib = ctypes.CDLL(str(path))
+    lib.intra_encode.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+    ]
+    lib.intra_encode.restype = ctypes.c_int
+    lib.intra_decode.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.intra_decode.restype = ctypes.c_int
+    lib.intra_isa.argtypes = []
+    lib.intra_isa.restype = ctypes.c_char_p
+    lib.intra_stream_create.argtypes = []
+    lib.intra_stream_create.restype = ctypes.c_void_p
+    lib.intra_stream_destroy.argtypes = [ctypes.c_void_p]
+    lib.intra_stream_encode.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+    ]
+    lib.intra_stream_encode.restype = ctypes.c_int
+    lib.intra_stream_decode.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.intra_stream_decode.restype = ctypes.c_int
+    return lib
+
+
+_NATIVE = _native_library()
+
+
+def _native_out_cap(height: int, width: int) -> int:
+    """Room for a raw intra frame: header plus a DC and 63 tokens on every 8x8 block.
+
+    4:4:4 has three full-resolution planes, so a fine quantizer can be larger
+    than the RGB frame. Huffman and block-skip are only used when smaller.
+    """
+    padded_h = height + (-height % _PAD)
+    padded_w = width + (-width % _PAD)
+    blocks = 3 * (padded_h // _BLOCK) * (padded_w // _BLOCK)
+    return _HEADER.size + blocks * (2 + 63 * 3)
+
+
+def _native_encode(rgb: np.ndarray, quality: int) -> bytes:
+    frame = np.ascontiguousarray(rgb)
+    height, width, _ = frame.shape
+    out = np.empty(_native_out_cap(height, width), dtype=np.uint8)
+    size = _NATIVE.intra_encode(
+        frame.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+        width, height, int(quality),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+        int(out.shape[0]),
+    )
+    if size < 0:
+        raise ValueError("native intra encode failed")
+    return out[:size].tobytes()
+
+
+def _native_decode(data: bytes) -> np.ndarray:
+    encoded = np.frombuffer(data, dtype=np.uint8)
+    width = ctypes.c_int()
+    height = ctypes.c_int()
+    # Header width/height are big-endian at bytes 7 and 9. Allocate from those
+    # so a truncated buffer cannot ask for an unbounded image.
+    if len(data) < _HEADER.size:
+        raise ValueError("not an intra1 frame")
+    width.value = int.from_bytes(data[7:9], "big")
+    height.value = int.from_bytes(data[9:11], "big")
+    if not (1 <= width.value <= _MAX_DIM and 1 <= height.value <= _MAX_DIM):
+        raise ValueError("bad intra frame header")
+    rgb = np.empty(height.value * width.value * 3, dtype=np.uint8)
+    size = _NATIVE.intra_decode(
+        encoded.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+        len(data),
+        rgb.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+        int(rgb.shape[0]),
+        ctypes.byref(width), ctypes.byref(height),
+    )
+    if size < 0:
+        raise ValueError("native intra decode failed")
+    return rgb.reshape(height.value, width.value, 3)
+
+
 _MAGIC = b"CPAC"
 _VERSION = 1
+_SAMPLING_444 = 0
 _SAMPLING_420 = 1
 _HEADER = struct.Struct("!4sBBBHH")
 _BLOCK = 8
@@ -296,36 +412,540 @@ def _as_rgb(rgb: np.ndarray) -> np.ndarray:
     return frame
 
 
-def encode_frame(rgb: np.ndarray, quality: int = 80) -> bytes:
-    frame = _pad_frame(_as_rgb(rgb))
+def encode_frame(rgb: np.ndarray, quality: int = 95) -> bytes:
+    frame = _as_rgb(rgb)
+    if _NATIVE is not None:
+        return _native_encode(frame, _clamp_quality(quality))
+    frame = _pad_frame(frame)
     height, width, _ = np.asarray(rgb).shape
     quality = _clamp_quality(quality)
     y, cb, cr = _rgb_to_ycbcr(frame)
-    luma_q, chroma_q = _quant_tables(quality)
-    payload = bytearray(_HEADER.pack(_MAGIC, _VERSION, _SAMPLING_420, quality, width, height))
+    luma_q, _chroma_q = _quant_tables(quality)
+    payload = bytearray(_HEADER.pack(_MAGIC, _VERSION, _SAMPLING_444, quality, width, height))
     payload += _encode_plane(y, luma_q)
-    payload += _encode_plane(_subsample_420(cb), chroma_q)
-    payload += _encode_plane(_subsample_420(cr), chroma_q)
+    payload += _encode_plane(cb, luma_q)
+    payload += _encode_plane(cr, luma_q)
     return bytes(payload)
 
 
 def decode_frame(data: bytes) -> np.ndarray:
+    if _NATIVE is not None:
+        return _native_decode(data)
     if len(data) < _HEADER.size or data[:4] != _MAGIC:
         raise ValueError("not an intra1 frame")
     magic, version, sampling, quality, width, height = _HEADER.unpack_from(data)
-    if magic != _MAGIC or version != _VERSION or sampling != _SAMPLING_420:
+    if magic != _MAGIC or version != _VERSION or sampling not in (_SAMPLING_444, _SAMPLING_420):
         raise ValueError("unsupported intra frame")
     if not (1 <= width <= _MAX_DIM and 1 <= height <= _MAX_DIM and 1 <= quality <= 95):
         raise ValueError("bad intra frame header")
     padded_h = height + (-height % _PAD)
     padded_w = width + (-width % _PAD)
     luma_q, chroma_q = _quant_tables(quality)
+    if sampling == _SAMPLING_444:
+        chroma_q = luma_q
     buf = memoryview(data)
     offset = _HEADER.size
     y, offset = _decode_plane(buf, offset, padded_h, padded_w, luma_q)
-    cb, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
-    cr, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
+    if sampling == _SAMPLING_420:
+        cb, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
+        cr, offset = _decode_plane(buf, offset, padded_h // 2, padded_w // 2, chroma_q)
+        cb, cr = _upsample_420(cb), _upsample_420(cr)
+    else:
+        cb, offset = _decode_plane(buf, offset, padded_h, padded_w, chroma_q)
+        cr, offset = _decode_plane(buf, offset, padded_h, padded_w, chroma_q)
     if offset != len(data):
         raise ValueError("trailing bytes in intra frame")
-    rgb = _ycbcr_to_rgb(y, _upsample_420(cb), _upsample_420(cr))
+    rgb = _ycbcr_to_rgb(y, cb, cr)
     return np.clip(np.rint(rgb[:height, :width]), 0, 255).astype(np.uint8)
+
+
+def _block_counts(height: int, width: int, sampling: int = _SAMPLING_444) -> tuple[int, int]:
+    padded_h = height + (-height % _PAD)
+    padded_w = width + (-width % _PAD)
+    luma = (padded_h // _BLOCK) * (padded_w // _BLOCK)
+    chroma = (padded_h // _PAD) * (padded_w // _PAD) if sampling == _SAMPLING_420 else luma
+    return luma, chroma
+
+
+def _quantize_planes(rgb: np.ndarray, quality: int) -> tuple[list[np.ndarray], int, int, int]:
+    frame = _pad_frame(_as_rgb(rgb))
+    height, width, _ = np.asarray(rgb).shape
+    quality = _clamp_quality(quality)
+    y, cb, cr = _rgb_to_ycbcr(frame)
+    luma_q, _chroma_q = _quant_tables(quality)
+    planes = []
+    for plane in (y, cb, cr):
+        quantized = np.rint(_dct8(_to_blocks(plane) - 128.0) / luma_q).astype(np.int16)
+        planes.append(np.ascontiguousarray(_zigzag(quantized).reshape(-1, 64)))
+    return planes, height, width, quality
+
+
+def _render_planes(planes: list[np.ndarray], quality: int, height: int, width: int, sampling: int = _SAMPLING_444) -> np.ndarray:
+    padded_h = height + (-height % _PAD)
+    padded_w = width + (-width % _PAD)
+    luma_q, chroma_q = _quant_tables(quality)
+    if sampling == _SAMPLING_444:
+        chroma_q = luma_q
+
+    def spatial(zz: np.ndarray, bh: int, bw: int, table: np.ndarray) -> np.ndarray:
+        freq = _unzigzag(zz, bh, bw) * table
+        return _from_blocks(_idct8(freq) + 128.0)
+
+    y = spatial(planes[0], padded_h // _BLOCK, padded_w // _BLOCK, luma_q)
+    if sampling == _SAMPLING_420:
+        cb = _upsample_420(spatial(planes[1], padded_h // _PAD, padded_w // _PAD, chroma_q))
+        cr = _upsample_420(spatial(planes[2], padded_h // _PAD, padded_w // _PAD, chroma_q))
+    else:
+        cb = spatial(planes[1], padded_h // _BLOCK, padded_w // _BLOCK, chroma_q)
+        cr = spatial(planes[2], padded_h // _BLOCK, padded_w // _BLOCK, chroma_q)
+    rgb = _ycbcr_to_rgb(y, cb, cr)
+    return np.clip(np.rint(rgb[:height, :width]), 0, 255).astype(np.uint8)
+
+
+def _mag_bits(value: int) -> int:
+    value = abs(int(value))
+    bits = 0
+    while value:
+        value >>= 1
+        bits += 1
+    return bits
+
+
+def _extra_bits(value: int, size: int) -> int:
+    if size == 0:
+        return 0
+    if value < 0:
+        return value + (1 << size) - 1
+    return value
+
+
+def _value_from_extra(extra: int, size: int) -> int:
+    if size == 0:
+        return 0
+    if extra < (1 << (size - 1)):
+        return extra - (1 << size) + 1
+    return extra
+
+
+def _huffman_lengths(freq: dict[int, int]) -> dict[int, int] | None:
+    if not freq:
+        return None
+    if len(freq) == 1:
+        return {next(iter(freq)): 1}
+    heap = [(count, seq, sym, None, None) for seq, (sym, count) in enumerate(freq.items())]
+    import heapq
+    heapq.heapify(heap)
+    seq = len(heap)
+    while len(heap) > 1:
+        a = heapq.heappop(heap)
+        b = heapq.heappop(heap)
+        heapq.heappush(heap, (a[0] + b[0], seq, -1, a, b))
+        seq += 1
+    lengths: dict[int, int] = {}
+
+    def walk(node, depth: int) -> None:
+        if node[3] is None:
+            lengths[node[2]] = max(depth, 1)
+            return
+        walk(node[3], depth + 1)
+        walk(node[4], depth + 1)
+
+    walk(heap[0], 0)
+    if any(length > 16 for length in lengths.values()):
+        return None
+    return lengths
+
+
+class _BitWriter:
+    def __init__(self) -> None:
+        self.data = bytearray()
+        self.acc = 0
+        self.nbits = 0
+
+    def put(self, code: int, length: int) -> None:
+        for shift in range(length - 1, -1, -1):
+            self.acc = ((self.acc << 1) | ((code >> shift) & 1)) & 0xFFFFFFFF
+            self.nbits += 1
+            if self.nbits == 8:
+                self.data.append(self.acc & 0xFF)
+                self.acc = 0
+                self.nbits = 0
+
+    def flush(self) -> bytes:
+        if self.nbits:
+            self.data.append((self.acc << (8 - self.nbits)) & 0xFF)
+            self.nbits = 0
+        return bytes(self.data)
+
+
+class _BitReader:
+    def __init__(self, data: bytes, offset: int) -> None:
+        self.data = data
+        self.pos = offset
+        self.acc = 0
+        self.nbits = 0
+
+    def bit(self) -> int:
+        if self.nbits == 0:
+            if self.pos >= len(self.data):
+                raise ValueError("truncated intra frame")
+            self.acc = self.data[self.pos]
+            self.pos += 1
+            self.nbits = 8
+        self.nbits -= 1
+        return (self.acc >> self.nbits) & 1
+
+    def bits(self, count: int) -> int:
+        value = 0
+        for _ in range(count):
+            value = (value << 1) | self.bit()
+        return value
+
+
+def _canonical(lengths: dict[int, int]) -> tuple[list[int], dict[int, tuple[int, int]]]:
+    ordered = sorted((length, sym) for sym, length in lengths.items())
+    counts = [0] * 17
+    for length, _sym in ordered:
+        counts[length] += 1
+    codes: dict[int, tuple[int, int]] = {}
+    symbols: list[int] = []
+    code = 0
+    at = 0
+    for length in range(1, 17):
+        for _ in range(counts[length]):
+            _len, sym = ordered[at]
+            at += 1
+            codes[sym] = (code, length)
+            symbols.append(sym)
+            code += 1
+        code <<= 1
+    return symbols, codes
+
+
+def _write_table(payload: bytearray, lengths: dict[int, int], wide: bool) -> None:
+    symbols, _codes = _canonical(lengths)
+    counts = [0] * 17
+    for length in lengths.values():
+        counts[length] += 1
+    payload.extend(counts[1:])
+    for sym in symbols:
+        if wide:
+            payload.append((sym >> 8) & 0xFF)
+            payload.append(sym & 0xFF)
+        else:
+            payload.append(sym)
+
+
+def _read_table(data: bytes, offset: int, wide: bool) -> tuple[dict[tuple[int, int], int], int]:
+    counts = list(data[offset:offset + 16])
+    offset += 16
+    total = sum(counts)
+    symbols = []
+    for _ in range(total):
+        if wide:
+            symbols.append((data[offset] << 8) | data[offset + 1])
+            offset += 2
+        else:
+            symbols.append(data[offset])
+            offset += 1
+    table: dict[tuple[int, int], int] = {}
+    code = 0
+    at = 0
+    for length, count in enumerate(counts, start=1):
+        for _ in range(count):
+            table[(code, length)] = symbols[at]
+            at += 1
+            code += 1
+        code <<= 1
+    return table, offset
+
+
+def _read_symbol(reader: _BitReader, table: dict[tuple[int, int], int]) -> int:
+    code = 0
+    for length in range(1, 17):
+        code = (code << 1) | reader.bit()
+        sym = table.get((code, length))
+        if sym is not None:
+            return sym
+    raise ValueError("bad huffman code")
+
+
+def _block_tokens(row: np.ndarray, prev: int) -> tuple[int, list[tuple[int, int]], int]:
+    delta = int(row[0]) - prev
+    tokens: list[tuple[int, int]] = []
+    index = 1
+    while index < 64:
+        run = 0
+        while index < 64 and row[index] == 0:
+            run += 1
+            index += 1
+        if index == 64:
+            tokens.append((0, 0))
+            break
+        tokens.append((run, int(row[index])))
+        index += 1
+    return delta, tokens, int(row[0])
+
+
+def _huffman_bytes(rows: np.ndarray) -> bytes | None:
+    if len(rows) == 0:
+        return None
+    dc_freq: dict[int, int] = {}
+    ac_freq: dict[int, int] = {}
+    prev = 0
+    stored = []
+    for row in rows:
+        delta, tokens, prev = _block_tokens(row, prev)
+        size = _mag_bits(delta)
+        if size > 15:
+            return None
+        dc_freq[size] = dc_freq.get(size, 0) + 1
+        stored.append((delta, tokens))
+        for run, amp in tokens:
+            if run == 0 and amp == 0:
+                ac_freq[0] = ac_freq.get(0, 0) + 1
+            else:
+                sym = run * 16 + _mag_bits(amp)
+                ac_freq[sym] = ac_freq.get(sym, 0) + 1
+    dc_lengths = _huffman_lengths(dc_freq)
+    ac_lengths = _huffman_lengths(ac_freq)
+    if dc_lengths is None or ac_lengths is None:
+        return None
+    payload = bytearray()
+    _write_table(payload, dc_lengths, False)
+    _write_table(payload, ac_lengths, True)
+    _dc_symbols, dc_codes = _canonical(dc_lengths)
+    _ac_symbols, ac_codes = _canonical(ac_lengths)
+    bits = _BitWriter()
+    for delta, tokens in stored:
+        size = _mag_bits(delta)
+        code, length = dc_codes[size]
+        bits.put(code, length)
+        if size:
+            bits.put(_extra_bits(delta, size), size)
+        for run, amp in tokens:
+            if run == 0 and amp == 0:
+                code, length = ac_codes[0]
+                bits.put(code, length)
+            else:
+                sym = run * 16 + _mag_bits(amp)
+                code, length = ac_codes[sym]
+                bits.put(code, length)
+                bits.put(_extra_bits(amp, _mag_bits(amp)), _mag_bits(amp))
+    payload += bits.flush()
+    return bytes(payload)
+
+
+def _huffman_read_rows(data: bytes, offset: int, nblocks: int) -> tuple[np.ndarray, int]:
+    dc_table, offset = _read_table(data, offset, False)
+    ac_table, offset = _read_table(data, offset, True)
+    reader = _BitReader(data, offset)
+    rows = np.zeros((nblocks, 64), dtype=np.int16)
+    prev = 0
+    for block in range(nblocks):
+        size = _read_symbol(reader, dc_table)
+        delta = _value_from_extra(reader.bits(size) if size else 0, size)
+        prev += delta
+        rows[block, 0] = prev
+        index = 1
+        while index < 64:
+            sym = _read_symbol(reader, ac_table)
+            if sym == 0:
+                break
+            run, amp_size = divmod(sym, 16)
+            index += run
+            if index >= 64 or amp_size == 0:
+                raise ValueError("bad huffman run")
+            rows[block, index] = _value_from_extra(reader.bits(amp_size), amp_size)
+            index += 1
+    return rows, reader.pos
+
+
+def _pack_intra(planes: list[np.ndarray], height: int, width: int, quality: int) -> bytes:
+    raw = bytearray(_HEADER.pack(_MAGIC, _VERSION, _SAMPLING_444, quality, width, height))
+    for plane in planes:
+        raw += _rle_encode(plane)
+    coded = _huffman_bytes(np.concatenate(planes, axis=0))
+    if coded is not None:
+        huffman = bytearray(_HEADER.pack(_MAGIC, 3, _SAMPLING_444, quality, width, height))
+        huffman += coded
+        if len(huffman) < len(raw):
+            return bytes(huffman)
+    return bytes(raw)
+
+
+def _pack_inter(planes: list[np.ndarray], ref: list[np.ndarray], height: int, width: int, quality: int) -> bytes:
+    raw = bytearray(_HEADER.pack(_MAGIC, 2, _SAMPLING_444, quality, width, height))
+    masks = bytearray()
+    changed_rows = []
+    for cur, prev in zip(planes, ref):
+        changed = np.any(cur != prev, axis=1)
+        masks += np.packbits(changed, bitorder="little").tobytes()
+        raw += np.packbits(changed, bitorder="little").tobytes()
+        if np.any(changed):
+            raw += _rle_encode(cur[changed])
+            changed_rows.append(cur[changed])
+    if changed_rows:
+        coded = _huffman_bytes(np.concatenate(changed_rows, axis=0))
+        if coded is not None:
+            huffman = bytearray(_HEADER.pack(_MAGIC, 4, _SAMPLING_444, quality, width, height))
+            huffman += masks
+            huffman += coded
+            if len(huffman) < len(raw):
+                return bytes(huffman)
+    return bytes(raw)
+
+
+def _read_planes(data: bytes, ref: list[np.ndarray] | None) -> tuple[list[np.ndarray], int, int, int, int]:
+    if len(data) < _HEADER.size or data[:4] != _MAGIC:
+        raise ValueError("not an intra1 frame")
+    magic, version, sampling, quality, width, height = _HEADER.unpack_from(data)
+    if magic != _MAGIC or sampling not in (_SAMPLING_444, _SAMPLING_420) or version not in (1, 2, 3, 4):
+        raise ValueError("unsupported intra frame")
+    if not (1 <= width <= _MAX_DIM and 1 <= height <= _MAX_DIM and 1 <= quality <= 95):
+        raise ValueError("bad intra frame header")
+    luma, chroma = _block_counts(height, width, sampling)
+    counts = (luma, chroma, chroma)
+    offset = _HEADER.size
+    buf = memoryview(data)
+    if version in (1, 3):
+        if version == 1:
+            planes = []
+            for count in counts:
+                plane, offset = _rle_decode(buf, offset, count)
+                planes.append(plane)
+        else:
+            rows, offset = _huffman_read_rows(data, offset, luma + 2 * chroma)
+            planes = [rows[:luma], rows[luma:luma + chroma], rows[luma + chroma:]]
+    else:
+        if ref is None:
+            raise ValueError("inter frame without a reference")
+        planes = [plane.copy() for plane in ref]
+        selected = []
+        totals = []
+        for index, count in enumerate(counts):
+            nbytes = (count + 7) // 8
+            mask = np.unpackbits(np.frombuffer(data[offset:offset + nbytes], dtype=np.uint8), bitorder="little", count=count)
+            offset += nbytes
+            changed = mask.astype(bool)
+            n_changed = int(changed.sum())
+            selected.append(changed)
+            totals.append(n_changed)
+        if version == 4:
+            rows, offset = _huffman_read_rows(data, offset, sum(totals)) if sum(totals) else (np.zeros((0, 64), np.int16), offset)
+            at = 0
+            for index, changed in enumerate(selected):
+                n_changed = int(changed.sum())
+                if n_changed:
+                    planes[index][changed] = rows[at:at + n_changed]
+                    at += n_changed
+        else:
+            for index, changed in enumerate(selected):
+                n_changed = int(changed.sum())
+                if n_changed:
+                    coeffs, offset = _rle_decode(buf, offset, n_changed)
+                    planes[index][changed] = coeffs
+    if offset != len(data):
+        raise ValueError("trailing bytes in intra frame")
+    return planes, height, width, quality, sampling
+
+
+class _PythonStream:
+    def __init__(self) -> None:
+        self._enc_ref: list[np.ndarray] | None = None
+        self._enc_key: tuple[int, int, int, int] | None = None
+        self._dec_ref: list[np.ndarray] | None = None
+        self._dec_key: tuple[int, int, int, int] | None = None
+
+    def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
+        planes, height, width, quality = _quantize_planes(rgb, quality)
+        intra = _pack_intra(planes, height, width, quality)
+        key = (height, width, quality, _SAMPLING_444)
+        if self._enc_ref is not None and self._enc_key == key:
+            inter = _pack_inter(planes, self._enc_ref, height, width, quality)
+            data = inter if len(inter) < len(intra) else intra
+        else:
+            data = intra
+        self._enc_ref = planes
+        self._enc_key = key
+        return data
+
+    def decode(self, data: bytes) -> np.ndarray:
+        version = data[4] if len(data) > 4 else 0
+        ref = self._dec_ref if version in (2, 4) else None
+        planes, height, width, quality, sampling = _read_planes(data, ref)
+        if version in (2, 4) and self._dec_key != (height, width, quality, sampling):
+            raise ValueError("inter frame does not match the reference")
+        self._dec_ref = planes
+        self._dec_key = (height, width, quality, sampling)
+        return _render_planes(planes, quality, height, width, sampling)
+
+
+class StreamCodec:
+    """Encoder or decoder for one session. The two directions do not share state.
+
+    A server holds one and only encodes. A client holds another and only decodes.
+    The second frame of a still scene is the blocks that changed since the last
+    frame this object produced or consumed. A full intra frame is sent when it
+    is smaller, or when the size or quality changed.
+    """
+
+    def __init__(self, *, native: bool | None = None) -> None:
+        self._handle = None
+        self._py: _PythonStream | None = None
+        use_native = (_NATIVE is not None) if native is None else native
+        if use_native:
+            if _NATIVE is None:
+                raise RuntimeError("native intra codec is not loaded")
+            self._handle = _NATIVE.intra_stream_create()
+            if not self._handle:
+                raise RuntimeError("could not create a native intra stream")
+        else:
+            self._py = _PythonStream()
+
+    def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
+        frame = _as_rgb(rgb)
+        if self._py is not None:
+            return self._py.encode(frame, quality)
+        height, width, _ = frame.shape
+        out = np.empty(_native_out_cap(height, width), dtype=np.uint8)
+        size = _NATIVE.intra_stream_encode(
+            self._handle,
+            frame.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            width, height, int(quality),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            int(out.shape[0]),
+        )
+        if size < 0:
+            raise ValueError("native stream encode failed")
+        return out[:size].tobytes()
+
+    def decode(self, data: bytes) -> np.ndarray:
+        if self._py is not None:
+            return self._py.decode(data)
+        if len(data) < _HEADER.size:
+            raise ValueError("not an intra1 frame")
+        width = ctypes.c_int(int.from_bytes(data[7:9], "big"))
+        height = ctypes.c_int(int.from_bytes(data[9:11], "big"))
+        if not (1 <= width.value <= _MAX_DIM and 1 <= height.value <= _MAX_DIM):
+            raise ValueError("bad intra frame header")
+        rgb = np.empty(height.value * width.value * 3, dtype=np.uint8)
+        size = _NATIVE.intra_stream_decode(
+            self._handle,
+            np.frombuffer(data, dtype=np.uint8).ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            len(data),
+            rgb.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            int(rgb.shape[0]),
+            ctypes.byref(width), ctypes.byref(height),
+        )
+        if size < 0:
+            raise ValueError("native stream decode failed")
+        return rgb.reshape(height.value, width.value, 3)
+
+    def close(self) -> None:
+        if self._handle:
+            _NATIVE.intra_stream_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()

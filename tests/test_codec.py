@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from cloudpac.codec import CODEC_ID, _dct8, _idct8, decode_frame, encode_frame
+from cloudpac.codec import CODEC_ID, StreamCodec, _dct8, _idct8, decode_frame, encode_frame
 from cloudpac.sources.stub_pacman import StubPacman
 
 
@@ -27,8 +27,11 @@ def test_flat_frame_is_dc_plus_end_of_block():
     frame = np.full((16, 16, 3), 200, dtype=np.uint8)
     data = encode_frame(frame, 80)
     assert data.startswith(b"CPAC")
-    # 4 luma blocks + 1 Cb + 1 Cr, each a DC delta and an end-of-block.
-    assert len(data) == 11 + 6 * 5
+    assert data[4] in (1, 3)
+    assert data[5] == 0
+    # 4 blocks on each of Y, Cb, Cr. Raw RLE is a DC delta plus end-of-block
+    # (5 bytes) per block; Huffman is used only when it is smaller.
+    assert len(data) <= 11 + 12 * 5
     out = decode_frame(data)
     assert out.shape == frame.shape
     assert out.dtype == np.uint8
@@ -45,12 +48,12 @@ def test_solid_quadrants_survive_subsampling():
     assert np.max(np.abs(out.astype(int) - frame.astype(int))) <= 2
 
 
-def test_single_pixel_stripes_are_not_preserved():
+def test_single_pixel_stripes_stay_readable_at_quality_95():
     frame = np.zeros((32, 32, 3), dtype=np.uint8)
     frame[:, 0::2] = (255, 0, 0)
     frame[:, 1::2] = (0, 0, 255)
     out = decode_frame(encode_frame(frame, 95))
-    assert np.mean(np.abs(out.astype(int) - frame.astype(int))) > 20
+    assert np.mean(np.abs(out.astype(int) - frame.astype(int))) < 2
 
 
 def test_stub_frame_roundtrip_and_rate():
@@ -59,7 +62,7 @@ def test_stub_frame_roundtrip_and_rate():
     lo = encode_frame(frame, 25)
     out = decode_frame(hi)
     assert out.shape == frame.shape
-    assert _psnr(frame, out) > 20
+    assert _psnr(frame, out) > 35
     assert len(lo) < len(hi) < frame.nbytes
 
 
@@ -79,6 +82,46 @@ def test_frames_decode_independently():
     encode_frame(a, 80)
     out = decode_frame(encode_frame(b, 80))
     assert np.max(np.abs(out.astype(int) - b.astype(int))) <= 1
+
+
+def _assert_stream_diffs(native):
+    enc, dec = StreamCodec(native=native), StreamCodec(native=native)
+    src = StubPacman()
+    first_img = src.render().copy()
+    for _ in range(8):
+        src.step(frozenset({3}))
+    second_img = src.render().copy()
+    first = enc.encode(first_img, 80)
+    second = enc.encode(second_img, 80)
+    assert first[4] in (1, 3)
+    assert second[4] in (2, 4)
+    assert len(second) < len(first) / 5
+    got_first = dec.decode(first)
+    got_second = dec.decode(second)
+    assert np.any(got_second != got_first)
+    if native:
+        alone = decode_frame(encode_frame(second_img, 80))
+        assert np.max(np.abs(got_second.astype(int) - alone.astype(int))) <= 1
+    else:
+        assert got_second.shape == second_img.shape
+    enc.close()
+    dec.close()
+
+
+def test_stream_sends_only_changed_blocks():
+    _assert_stream_diffs(native=False)
+    _assert_stream_diffs(native=True)
+
+
+def test_stream_rejects_an_inter_frame_with_no_reference():
+    enc = StreamCodec(native=False)
+    frame = np.full((16, 16, 3), 90, np.uint8)
+    enc.encode(frame, 80)
+    second = enc.encode(frame, 80)
+    assert second[4] in (2, 4)
+    with pytest.raises(ValueError):
+        StreamCodec(native=False).decode(second)
+    enc.close()
 
 
 def test_rejects_garbage_and_truncation():

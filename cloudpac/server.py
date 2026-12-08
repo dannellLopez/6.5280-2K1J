@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import DEFAULT_PORT
-from .codec import CODEC_ID, encode_frame
+from .codec import CODEC_ID, StreamCodec
 from .controls import normalize_held
 from .netmon import NetworkMonitor
 from .protocol import (
@@ -56,7 +56,7 @@ class StreamServer:
         host: str = "0.0.0.0",
         port: int = DEFAULT_PORT,
         fps: int = 30,
-        quality: int = 80,
+        quality: int = 95,
         deadline_ms: int = 100,
         game_name: str = "pacman",
         scheduler: str = "minimal",
@@ -168,6 +168,7 @@ class StreamServer:
                     return
 
         reader_task = asyncio.create_task(read_loop())
+        video = StreamCodec()
         dt = 1.0 / self.fps
         next_t = time.monotonic()
         last_report = time.monotonic()
@@ -183,7 +184,7 @@ class StreamServer:
                 if not decision.send:
                     netmon.note_frame_dropped()
                 else:
-                    image = encode_frame(source.render(), decision.quality)
+                    image = video.encode(source.render(), decision.quality)
                     header = FrameHeader(
                         tick=source.tick,
                         base_tick=source.tick,
@@ -214,6 +215,7 @@ class StreamServer:
                     )
                     last_report = now
         finally:
+            video.close()
             reader_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader_task
@@ -233,7 +235,7 @@ def main() -> None:
     p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--quality", type=int, default=80, help="base intra quality 1-95 (scheduler may lower it)")
+    p.add_argument("--quality", type=int, default=95, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
     p.add_argument(
         "--scheduler",
