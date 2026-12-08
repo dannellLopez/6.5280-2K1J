@@ -92,7 +92,7 @@ def test_preview_selection_and_same_tick_correction():
     assert client.latest[0] == actual
 
 
-@pytest.mark.parametrize('buttons,age,prior_inputs', [([8], 0, 0), ([7], 1, 0), ([7], 0, 1)])
+@pytest.mark.parametrize('buttons,age,prior_inputs', [([8], 0, 0), ([7], 1, 0), ([7], 1, 1)])
 def test_cache_miss_uses_confirmed_frame(buttons, age, prior_inputs):
     client = StreamClient('unused')
     client._writer = Mock()

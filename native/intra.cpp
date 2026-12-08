@@ -1193,9 +1193,8 @@ void write_header(std::vector<uint8_t>& out, int version, int quality, int w, in
     out.push_back(static_cast<uint8_t>(h & 255));
 }
 
-constexpr int kBlockDiffL1 = 12;
+constexpr int kBlockDiffL1 = 0;
 constexpr int kHuffmanBusyBlocks = 48;
-
 static int block_l1(const int16_t* a, const int16_t* b) {
     int sum = 0;
     for (int i = 0; i < 64; ++i) sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
@@ -1256,6 +1255,8 @@ struct Stream {
     std::vector<int16_t> ref;
     int ref_quality = -1;
     bool have = false;
+    int frame_index = 0;
+    int keyframe_interval = 15;
     ~Stream() { delete enc; }
 
     void use_quality(int q, int sampling = kSampling444) {
@@ -1318,15 +1319,15 @@ extern "C" {
 INTRA_EXPORT int intra_encode(const uint8_t* rgb, int width, int height, int quality, uint8_t* out, int out_cap) {
     try {
         if (!rgb || !out || width < 1 || height < 1 || out_cap < 1) return -1;
-        // Default stream/stateless encode: 4:2:0 + Huffman intra (one path).
-        intra::native_prepare(quality, intra::kSampling420);
+        // Default stream/stateless encode: 4:4:4 + Huffman intra (one path).
+        intra::native_prepare(quality, intra::kSampling444);
         intra::native_codec().enc->encode(rgb, height, width, nullptr);
         const int16_t* zz = intra::native_codec().enc->zz.data();
         int luma = 0, chroma = 0;
-        intra::block_counts(height, width, intra::kSampling420, luma, chroma);
+        intra::block_counts(height, width, intra::kSampling444, luma, chroma);
         int q = intra::clamp_quality(quality);
         std::vector<uint8_t> encoded;
-        intra::write_header(encoded, 3, q, width, height, intra::kSampling420);
+        intra::write_header(encoded, 3, q, width, height, intra::kSampling444);
         if (!intra::huffman_encode_rows(zz, luma + 2 * chroma, encoded)) {
             encoded.clear();
             intra::native_codec().enc->encode(rgb, height, width, &encoded);
@@ -1365,10 +1366,11 @@ INTRA_EXPORT const char* intra_isa(void) {
     return intra::isa_name();
 }
 
-INTRA_EXPORT intra_stream* intra_stream_create(void) {
+INTRA_EXPORT intra_stream* intra_stream_create(int keyframe_interval) {
     try {
         intra::native_prepare(80);
         auto* stream = new intra::Stream();
+        stream->keyframe_interval = keyframe_interval < 0 ? 0 : keyframe_interval;
         stream->use_quality(80);
         return reinterpret_cast<intra_stream*>(stream);
     } catch (const std::exception&) {
@@ -1384,14 +1386,21 @@ INTRA_EXPORT int intra_stream_encode(intra_stream* handle, const uint8_t* rgb, i
     try {
         if (!handle || !rgb || !out || width < 1 || height < 1 || out_cap < 1) return -1;
         auto* stream = reinterpret_cast<intra::Stream*>(handle);
-        const int sampling = intra::kSampling420;
+        const int sampling = intra::kSampling444;
         intra::native_prepare(quality, sampling);
         stream->use_quality(quality, sampling);
         int luma = 0, chroma = 0;
         intra::block_counts(height, width, sampling, luma, chroma);
         int blocks = luma + 2 * chroma;
         int q = intra::clamp_quality(quality);
-        const bool have_ref = stream->have && stream->width == width && stream->height == height
+        stream->frame_index += 1;
+        bool force_intra = false;
+        if (stream->keyframe_interval == 1) {
+            force_intra = true;
+        } else if (stream->keyframe_interval > 1) {
+            force_intra = (stream->frame_index % stream->keyframe_interval) == 0;
+        }
+        const bool have_ref = !force_intra && stream->have && stream->width == width && stream->height == height
             && stream->ref_quality == q && static_cast<int>(stream->ref.size()) == blocks * 64;
         std::vector<uint8_t> chosen;
         stream->enc->encode(rgb, height, width, nullptr);

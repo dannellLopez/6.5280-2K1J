@@ -51,21 +51,25 @@ The client needs `numpy`, `Pillow` and `pygame`; the server only `numpy` and `Pi
 ```bash
 python -m cloudpac.play --speculative-branches 4
 # optional: --preview-order roundrobin  (default is probability)
+# optional: --preview-compute-budget-fraction 0.4
 ```
 
 For remote play, pass the same flag to `cloudpac.server` and connect with the
 usual client. The default branch count is zero. Four covers the stub's four
-directions. For mGBA, the first four entries are also directions. Larger counts
-include more single-button inputs in catalog order, followed by release. Button
-combinations still run through normal authoritative simulation.
+directions. For mGBA, five covers the four directions plus release; larger
+counts add other single-button inputs. Button combinations still run through
+normal authoritative simulation.
 
 After sending a confirmed frame the server restores the same snapshot for each
 alternative and simulates one tick. It sends a patch covering changed codec
 blocks. By default a sticky Markov predictor ranks branches so limited preview
 budget prefers likely next inputs (`--preview-order probability`). Use
-`roundrobin` to rotate instead. Generation stops when the socket has queued
-data or the next tick is due. One simulation or encode can overrun
-the tick budget. The client selects a matching patch for its next input while
+`roundrobin` to rotate instead. Preview work is capped to a fraction of each
+tick (default 0.4) and stops before the next authoritative tick, with a 1 ms
+deadline margin. Server logs report base-frame and preview compute times,
+branch counts, stop reasons, and tick overruns. The network scheduler still
+handles queue pressure separately; preview bytes use measured link headroom
+(default 90%) and any explicit `--stream-budget-kbps` cap. The client selects a matching patch for its next input while
 the base frame is current, including patches arriving while the input is
 pending. Each confirmed frame replaces the preview, even at the same tick.
 
@@ -158,14 +162,19 @@ if it won't be used for a while (the IP stays reserved). I think its fine to kee
 
 ```
  client machine                                     server machine
-┌────────────────────────┐  INPUT (seq, button ids) ┌──────────────────────────────┐
-│ buttons / keys / replay│ ───────────────────────▶│ session: latest button set  │
+┌────────────────────────┐ INPUT (full state, seq)  ┌──────────────────────────────┐
+│ buttons / keys / replay│ ───────────────────────▶│ sample latest state per tick│
 │ HUD (local metrics)    │   FEEDBACK (+ echo ts)  │ netmon: RTT / bw / loss /   │
 │ decode JPEG, display   │ ───────────────────────▶│   queue occupancy           │
 │ measure input→frame ms │◀─────────────────────── │ FrameSource.step → render    │
 └────────────────────────┘   FRAME (tags + JPEG)   │   → JPEG encode → send/drop  │
                                                    └──────────────────────────────┘
 ```
+
+Interactive clients send one complete held-button sample per negotiated game frame.
+The server applies the latest received state on each game tick and reuses it
+when a newer sample has not arrived. Press/release edges travel with the sample
+so brief taps survive when multiple samples arrive before a server tick.
 
 Server netmon (`cloudpac/netmon.py`) updates on each FEEDBACK: RTT from echoed
 `server_ts`, downlink/uplink kb/s, loss vs frames sent in the interval, and

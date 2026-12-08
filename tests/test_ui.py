@@ -65,7 +65,8 @@ def test_portrait_screen_still_fills_and_fits_the_game():
         PACMAN_CONTROLS.buttons, [20, 20, 20, 20], 228, 276, max_w=600, max_h=1100
     )
     assert (layout.width, layout.height) == (600, 1100)
-    assert layout.view_w > 500
+    # Integer upscale only (2×228=456 fits; 3× would not).
+    assert layout.view_w == 456 and layout.view_h == 552
     assert layout.view_y + layout.view_h <= min(button.y for button in layout.buttons)
 
 

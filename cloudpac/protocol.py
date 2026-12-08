@@ -14,10 +14,15 @@ Message types
                 "controls": {"mode": "select_one"|"hold_many",
                              "buttons": [{"id": int, "label": str, "keys": [str, ...]}]}
               }
-    INPUT     client -> server. The set replaces the previous set; the server
-              keeps the set with the highest seq.
+    INPUT     client -> server. Interactive clients send one full held-state
+              sample per negotiated game frame. The server keeps the set with the
+              highest seq and samples the latest state on each game tick.
+              Missing client samples reuse the previous held state.
               seq:u32  client_ts:f64  count:u16  ids:u16[count]
-    FRAME     server -> client: FrameHeader + intra1 image bytes
+              Optional trailing EDG1 extension: pressed/released edge counts
+              and button ids, so taps survive coalesced samples.
+    FRAME     server -> client: FrameHeader + intra1 image bytes. mGBA may use
+              pixel-exact zlib frame payloads (version 5).
               (4:4:4 chroma, 8x8 DCT, quantized zigzag RLE; see codec.py)
     FEEDBACK  client -> server: periodic receive statistics (input for
               server-side netmon + future adaptive pacing / bitrate).
@@ -25,7 +30,10 @@ Message types
               [echo_server_ts:f64]. The optional echo is the server_ts of the
               latest displayed frame so the server can estimate RTT.
     INPUT_STATUS server -> client JSON: seq, status (applied|superseded), tick.
-              Optional evaluation events; HELLO advertises input_status=true.
+              Optional evaluation event; HELLO advertises input_status=true.
+    INPUT_TICK server -> client JSON: one record for each emulator tick with
+              the sampled seq, held buttons, press/release edges, and reuse bit.
+              Sent only when evaluation is enabled.
     BYE       either direction, empty payload.
 
 FRAME header fields map onto the spec's "frames tagged with the starting game
@@ -63,6 +71,7 @@ MSG_FRAME = 3
 MSG_FEEDBACK = 4
 MSG_BYE = 5
 MSG_INPUT_STATUS = 6  # JSON: seq, status (applied|superseded), tick
+MSG_INPUT_TICK = 7  # JSON: tick, seq, held state, edges, reused
 
 FLAG_SPECULATIVE = 0x01
 # Negotiated preview_alias_v1: payload is the full patch's branch_id (u8), same base.
@@ -70,6 +79,8 @@ FLAG_PREVIEW_ALIAS = 0x02
 
 _MSG = struct.Struct("!BI")
 _INPUT_HEAD = struct.Struct("!IdH")  # seq, client_ts, count; ids follow, trailing bytes ignored
+_INPUT_EDGES_HEAD = struct.Struct("!4sHH")  # magic, pressed count, released count
+_INPUT_EDGES_MAGIC = b"EDG1"
 _FRAME = struct.Struct("!IIIdIBB")
 _FEEDBACK = struct.Struct("!IIQI")
 _FEEDBACK_ECHO = struct.Struct("!d")  # optional trailing echo_server_ts
@@ -122,20 +133,33 @@ def unpack_hello(payload: bytes) -> dict:
     return json.loads(payload.decode())
 
 
-def pack_input(seq: int, buttons, client_ts: float) -> bytes:
+def pack_input(seq: int, buttons, client_ts: float, *, pressed=(), released=()) -> bytes:
     ids = tuple(int(b) for b in buttons)
-    if len(ids) > MAX_BUTTONS:
-        raise ValueError(f"too many buttons in one input: {len(ids)}")
-    if any(i < 0 or i > 0xFFFF for i in ids):
-        raise ValueError("button id out of range 0..65535")
+    pressed_ids = tuple(sorted({int(b) for b in pressed}))
+    released_ids = tuple(sorted({int(b) for b in released}))
+    for label, values in (("buttons", ids), ("pressed", pressed_ids), ("released", released_ids)):
+        if len(values) > MAX_BUTTONS:
+            raise ValueError(f"too many {label} ids in one input: {len(values)}")
+        if any(i < 0 or i > 0xFFFF for i in values):
+            raise ValueError("button id out of range 0..65535")
     payload = _INPUT_HEAD.pack(seq, float(client_ts), len(ids))
     if ids:
         payload += struct.pack(f"!{len(ids)}H", *ids)
+    if pressed_ids or released_ids:
+        payload += _INPUT_EDGES_HEAD.pack(_INPUT_EDGES_MAGIC, len(pressed_ids), len(released_ids))
+        if pressed_ids:
+            payload += struct.pack(f"!{len(pressed_ids)}H", *pressed_ids)
+        if released_ids:
+            payload += struct.pack(f"!{len(released_ids)}H", *released_ids)
     return pack_message(MSG_INPUT, payload)
 
 
-def unpack_input(payload: bytes) -> tuple[int, float, tuple[int, ...]]:
-    """Return (seq, client_ts, button ids). Bytes after the ids are ignored."""
+def unpack_input(payload: bytes, *, with_edges: bool = False):
+    """Decode an input sample, optionally returning pressed/released edges.
+
+    Legacy callers retain the original three-field result. Older payloads have
+    no edge extension and decode to empty edge sets.
+    """
     if len(payload) < _INPUT_HEAD.size:
         raise ValueError("short INPUT payload")
     seq, client_ts, count = _INPUT_HEAD.unpack_from(payload)
@@ -145,6 +169,22 @@ def unpack_input(payload: bytes) -> tuple[int, float, tuple[int, ...]]:
     if len(payload) < end:
         raise ValueError("short INPUT payload")
     ids = struct.unpack_from(f"!{count}H", payload, _INPUT_HEAD.size) if count else ()
+    pressed = released = ()
+    if payload[end:end + 4] == _INPUT_EDGES_MAGIC:
+        edge_head_end = end + _INPUT_EDGES_HEAD.size
+        if len(payload) < edge_head_end:
+            raise ValueError("short INPUT edge header")
+        _, pressed_count, released_count = _INPUT_EDGES_HEAD.unpack_from(payload, end)
+        if pressed_count > MAX_BUTTONS or released_count > MAX_BUTTONS:
+            raise ValueError("too many INPUT edge ids")
+        pressed_end = edge_head_end + pressed_count * 2
+        released_end = pressed_end + released_count * 2
+        if len(payload) < released_end:
+            raise ValueError("short INPUT edge ids")
+        pressed = struct.unpack_from(f"!{pressed_count}H", payload, edge_head_end) if pressed_count else ()
+        released = struct.unpack_from(f"!{released_count}H", payload, pressed_end) if released_count else ()
+    if with_edges:
+        return seq, float(client_ts), ids, pressed, released
     return seq, float(client_ts), ids
 
 

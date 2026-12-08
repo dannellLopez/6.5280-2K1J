@@ -50,3 +50,16 @@ class FrameSource(ABC):
 
     def close(self) -> None:
         """Release external resources (emulator process, etc.)."""
+
+    def expand_edges_parallel(
+        self,
+        parent_snapshot: Any,
+        edges: list[tuple[int, ...]],
+    ) -> list[tuple[tuple[int, ...], Any, np.ndarray, int]] | None:
+        """Optional parallel one-step expand from `parent_snapshot`.
+
+        Returns None if this source cannot parallelize (caller should fall back
+        to serial restore/step/render). Otherwise one record per edge:
+        ``(edge, child_snapshot, rgb, tick)``.
+        """
+        return None

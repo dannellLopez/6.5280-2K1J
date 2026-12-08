@@ -29,7 +29,8 @@ INTRA_API int intra_encode(const uint8_t* rgb, int width, int height, int qualit
 INTRA_API int intra_decode(const uint8_t* data, int data_len, uint8_t* rgb, int rgb_cap, int* width, int* height);
 INTRA_API const char* intra_isa(void);
 
-INTRA_API intra_stream* intra_stream_create(void);
+/* keyframe_interval: 1 = every frame intra, 0 = inter after first, N = I every N. */
+INTRA_API intra_stream* intra_stream_create(int keyframe_interval);
 INTRA_API void intra_stream_destroy(intra_stream* stream);
 INTRA_API int intra_stream_encode(intra_stream* stream, const uint8_t* rgb, int width, int height, int quality, uint8_t* out, int out_cap);
 INTRA_API int intra_stream_decode(intra_stream* stream, const uint8_t* data, int data_len, uint8_t* rgb, int rgb_cap, int* width, int* height);

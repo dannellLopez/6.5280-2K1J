@@ -1,10 +1,14 @@
-"""Intra-frame codec. Each frame stands alone so the client can show any one
-frame without decoding another.
+"""Stream video codec with I-frames (intra) and P-frames (inter residuals).
+
+Standalone `encode_frame` / `decode_frame` are always intra. `StreamCodec`
+defaults to a periodic I-frame every `_KEYFRAME_INTERVAL` frames, with
+block-skipping P-frames in between.
 
 Pipeline, in order:
 
 1. RGB to YCbCr.
-2. 4:2:0 chroma by default (sampling 1); 4:4:4 (sampling 0) still decodes.
+2. 4:4:4 chroma by default (sampling 0). 4:2:0 (sampling 1) is available for
+   bandwidth experiments but smears GBA pixel art.
 3. 8x8 DCT on each plane. Chroma uses the chroma quant table at 4:2:0.
 4. Zigzag + one entropy path per frame: Huffman for intras and busy inters,
    raw RLE for sparse inters. Near-equal inter blocks (small L1) are skipped.
@@ -19,7 +23,7 @@ Wire format, big-endian:
     width     u16
     height    u16
 
-Then planes Y, Cb, Cr. The frame is edge-padded to a multiple of 16. Each plane
+Version 5 carries zlib-compressed, pixel-exact RGB bytes. DCT versions carry planes Y, Cb, Cr. The frame is edge-padded to a multiple of 16. Each plane
 is split into 8x8 blocks in row-major order. At 4:4:4 the color planes are full
 resolution; at 4:2:0 they are 2x2 box-averaged. Each block is:
 
@@ -36,6 +40,7 @@ from __future__ import annotations
 import array
 import ctypes
 import struct
+import zlib
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -82,7 +87,7 @@ def _native_library():
     lib.intra_decode.restype = ctypes.c_int
     lib.intra_isa.argtypes = []
     lib.intra_isa.restype = ctypes.c_char_p
-    lib.intra_stream_create.argtypes = []
+    lib.intra_stream_create.argtypes = [ctypes.c_int]
     lib.intra_stream_create.restype = ctypes.c_void_p
     lib.intra_stream_destroy.argtypes = [ctypes.c_void_p]
     lib.intra_stream_encode.argtypes = [
@@ -158,10 +163,14 @@ _MAGIC = b"CPAC"
 _VERSION = 1
 _SAMPLING_444 = 0
 _SAMPLING_420 = 1
-_SAMPLING_DEFAULT = _SAMPLING_420
+_SAMPLING_DEFAULT = _SAMPLING_444
 # Sum of abs coeff diffs; below this an inter block is treated as unchanged.
-# Keep this tight — a large deadzone leaves ghosting / sticky blocks on motion.
-_BLOCK_DIFF_L1 = 12
+# Keep at 0: a nonzero deadzone makes neighboring tiles/HUD "swim" under motion.
+_BLOCK_DIFF_L1 = 0
+# Force a full intra (I-frame) every N stream frames; other frames are inter
+# (P-frames). 1 = intra-only; 0 = inter after the first frame / size change.
+# 15 ≈ 0.5s at 30 fps — periodic refresh without all-I bandwidth.
+_KEYFRAME_INTERVAL = 15
 # Prefer Huffman when at least this many 8x8 blocks changed (busy frame).
 _HUFFMAN_BUSY_BLOCKS = 48
 _HEADER = struct.Struct("!4sBBBHH")
@@ -420,23 +429,44 @@ def _as_rgb(rgb: np.ndarray) -> np.ndarray:
 
 
 def encode_frame(rgb: np.ndarray, quality: int = 95) -> bytes:
-    frame = _as_rgb(rgb)
-    if _NATIVE is not None:
-        return _native_encode(frame, _clamp_quality(quality))
-    planes, height, width, quality, sampling = _quantize_planes(frame, quality)
-    return _pack_intra(planes, height, width, quality, sampling)
+    """Stateless intra encode via the native C++ codec."""
+    if _NATIVE is None:
+        raise RuntimeError("native intra codec is required to encode frames")
+    return _native_encode(_as_rgb(rgb), _clamp_quality(quality))
 
+
+
+def encode_pixel_exact(rgb: np.ndarray) -> bytes:
+    """Encode emulator RGB pixels losslessly, avoiding DCT ringing on tile edges."""
+    frame = np.ascontiguousarray(_as_rgb(rgb))
+    height, width, _ = frame.shape
+    payload = zlib.compress(frame.tobytes(), level=1)
+    return _HEADER.pack(_MAGIC, 5, _SAMPLING_444, 95, width, height) + payload
+
+
+def _decode_pixel_exact(data: bytes) -> np.ndarray:
+    if len(data) < _HEADER.size:
+        raise ValueError("short pixel-exact frame")
+    magic, version, sampling, quality, width, height = _HEADER.unpack_from(data)
+    if magic != _MAGIC or version != 5 or sampling != _SAMPLING_444 or quality != 95:
+        raise ValueError("unsupported pixel-exact frame")
+    if not (1 <= width <= _MAX_DIM and 1 <= height <= _MAX_DIM):
+        raise ValueError("bad pixel-exact frame dimensions")
+    try:
+        raw = zlib.decompress(data[_HEADER.size:])
+    except zlib.error as exc:
+        raise ValueError("invalid pixel-exact frame payload") from exc
+    if len(raw) != width * height * 3:
+        raise ValueError("pixel-exact frame has the wrong decoded size")
+    return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3).copy()
 
 def decode_frame(data: bytes) -> np.ndarray:
-    if _NATIVE is not None:
-        return _native_decode(data)
-    if len(data) < _HEADER.size or data[:4] != _MAGIC:
-        raise ValueError("not an intra1 frame")
-    version = data[4]
-    if version not in (1, 3):
-        raise ValueError("unsupported intra frame")
-    planes, height, width, quality, sampling = _read_planes(data, None)
-    return _render_planes(planes, quality, height, width, sampling)
+    """Stateless decode: pixel-exact (v5) in Python, otherwise native C++."""
+    if len(data) > 4 and data[4] == 5:
+        return _decode_pixel_exact(data)
+    if _NATIVE is None:
+        raise RuntimeError("native intra codec is required to decode frames")
+    return _native_decode(data)
 
 
 def _block_counts(height: int, width: int, sampling: int = _SAMPLING_444) -> tuple[int, int]:
@@ -895,18 +925,26 @@ def _read_planes(data: bytes, ref: list[np.ndarray] | None) -> tuple[list[np.nda
 
 
 class _PythonStream:
-    def __init__(self) -> None:
+    def __init__(self, *, keyframe_interval: int = _KEYFRAME_INTERVAL) -> None:
         self._enc_ref: list[np.ndarray] | None = None
         self._enc_key: tuple[int, int, int, int] | None = None
         self._dec_ref: list[np.ndarray] | None = None
         self._dec_key: tuple[int, int, int, int] | None = None
+        self._frame = 0
+        self._keyframe_interval = max(0, int(keyframe_interval))
 
     def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
-        # One pack per frame. Prefer inter after the first frame; intras/busy
-        # inters use Huffman, sparse inters use raw RLE.
+        # Prefer inter after the first frame; periodic intras stop block "swim".
         planes, height, width, quality, sampling = _quantize_planes(rgb, quality)
         key = (height, width, quality, sampling)
-        if self._enc_ref is not None and self._enc_key == key:
+        self._frame += 1
+        if self._keyframe_interval <= 0:
+            force_intra = False
+        elif self._keyframe_interval == 1:
+            force_intra = True
+        else:
+            force_intra = self._frame % self._keyframe_interval == 0
+        if self._enc_ref is not None and self._enc_key == key and not force_intra:
             data, planes = _pack_inter(planes, self._enc_ref, height, width, quality, sampling)
         else:
             data = _pack_intra(planes, height, width, quality, sampling)
@@ -926,26 +964,28 @@ class _PythonStream:
 
 
 class StreamCodec:
-    """Encoder or decoder for one session. The two directions do not share state.
+    """Native C++ stream codec (encode + decode). One instance per direction.
 
-    A server holds one and only encodes. A client holds another and only decodes.
-    The first frame (or a size/quality change) is a full intra (Huffman). Later
-    frames are inter: near-equal blocks are skipped; sparse frames use raw RLE
-    and busy frames use Huffman only.
+    Pass `native=False` only in unit tests that exercise the pure-Python
+    reference. Live server/client paths require libintra and never fall back.
     """
 
-    def __init__(self, *, native: bool | None = None) -> None:
+    def __init__(self, *, native: bool | None = None, keyframe_interval: int = _KEYFRAME_INTERVAL) -> None:
         self._handle = None
         self._py: _PythonStream | None = None
-        use_native = (_NATIVE is not None) if native is None else native
-        if use_native:
-            if _NATIVE is None:
-                raise RuntimeError("native intra codec is not loaded")
-            self._handle = _NATIVE.intra_stream_create()
-            if not self._handle:
-                raise RuntimeError("could not create a native intra stream")
-        else:
-            self._py = _PythonStream()
+        keyframe_interval = max(0, int(keyframe_interval))
+        # Default: C++ only. Explicit native=False keeps the Python reference for tests.
+        if native is False:
+            self._py = _PythonStream(keyframe_interval=keyframe_interval)
+            return
+        if _NATIVE is None:
+            raise RuntimeError(
+                "native intra codec is required (build native/libintra.so|.dylib|.dll); "
+                "pass native=False only for the Python reference tests"
+            )
+        self._handle = _NATIVE.intra_stream_create(int(keyframe_interval))
+        if not self._handle:
+            raise RuntimeError("could not create a native intra stream")
 
     def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
         frame = _as_rgb(rgb)
@@ -965,6 +1005,8 @@ class StreamCodec:
         return out[:size].tobytes()
 
     def decode(self, data: bytes) -> np.ndarray:
+        if len(data) > 4 and data[4] == 5:
+            return _decode_pixel_exact(data)
         if self._py is not None:
             return self._py.decode(data)
         if len(data) < _HEADER.size:

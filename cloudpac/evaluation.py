@@ -25,15 +25,21 @@ def distribution(values):
 
 def summarize(events):
     inputs, received, presented = {}, [], []
+    input_ticks = []
     start = next(e for e in events if e['event'] == 'session')
     gui = start['metadata']['mode'] == 'gui'
     end = next((e for e in reversed(events) if e['event'] == 'end'), events[-1])
     for event in events:
         kind = event['event']
         if kind == 'input':
-            inputs[event['seq']] = {"time": event['t'], "status": 'unconfirmed'}
+            inputs[event['seq']] = {"time": event['t'], "status": 'unconfirmed',
+                                    "buttons": event.get('buttons', [])}
         elif kind == 'input_status' and event['seq'] in inputs:
             inputs[event['seq']]['status'] = event['status']
+        elif kind == 'input_tick':
+            input_ticks.append(event)
+            if event.get('seq') in inputs and not event.get('reused'):
+                inputs[event['seq']]['status'] = 'applied'
         elif kind == 'preview_ready' or (kind == 'presented' and event.get('speculative')):
             if kind == 'presented':
                 presented.append(event)
@@ -41,6 +47,10 @@ def summarize(events):
             if item is not None:
                 metric = 'preview_ready' if kind == 'preview_ready' else 'preview_presented'
                 item.setdefault(metric, max(0, (event['t'] - item['time']) * 1000))
+                if kind == 'preview_ready':
+                    item['preview_tick'] = event.get('tick')
+                    item['preview_base_tick'] = event.get('base_tick')
+                    item['preview_age_ms'] = event.get('preview_age_ms')
         elif kind in ('decoded', 'presented'):
             if kind == 'decoded':
                 received.append(event)
@@ -55,6 +65,45 @@ def summarize(events):
     gaps = intervals + ([(end['t'] - presented[-1]['t']) * 1000] if presented else [])
     threshold = 100.0
     wire = [e for e in events if e['event'] == 'received']
+    attempts = {}
+    windows = {}
+    for event in events:
+        if event['event'] == 'preview_attempt':
+            attempts.setdefault(event['seq'], []).append(event)
+        elif event['event'] == 'preview_window_closed':
+            windows[event['input_seq']] = event
+    preview_inputs = []
+    for seq, item in sorted(inputs.items()):
+        window = windows.get(seq)
+        input_attempts = attempts.get(seq, [])
+        ready = 'preview_ready' in item
+        outcome = ('ready' if ready else window['reason'] if window else
+                   input_attempts[-1]['reason'] if input_attempts else 'no_preview_attempt')
+        preview_inputs.append({
+            'seq': seq, 'buttons': item['buttons'], 'outcome': outcome,
+            'input_to_preview_ready_ms': item.get('preview_ready'),
+            'last_attempt': input_attempts[-1]['reason'] if input_attempts else None,
+            'candidate_seen': True if ready else window.get('candidate_seen') if window else None,
+            'candidate_tick': item.get('preview_tick') if ready else window.get('candidate_tick') if window else None,
+            'candidate_age_ms': item.get('preview_age_ms') if ready else window.get('candidate_age_ms') if window else None,
+        })
+    preview_outcomes = {}
+    for item in preview_inputs:
+        preview_outcomes[item['outcome']] = preview_outcomes.get(item['outcome'], 0) + 1
+    preview_to_decode = [i['decoded'] - i['preview_ready'] for i in inputs.values()
+                         if 'preview_ready' in i and 'decoded' in i]
+    preview_to_present = [i['presented'] - i['preview_presented'] for i in inputs.values()
+                          if 'preview_presented' in i and 'presented' in i]
+    for row in preview_inputs:
+        item = inputs[row['seq']]
+        row['input_to_confirmed_decode_ms'] = item.get('decoded')
+        row['input_to_confirmed_presentation_ms'] = item.get('presented')
+        row['preview_ready_ahead_of_decode_ms'] = (
+            item['decoded'] - item['preview_ready']
+            if 'decoded' in item and 'preview_ready' in item else None)
+        row['preview_presentation_ahead_of_confirmed_ms'] = (
+            item['presented'] - item['preview_presented']
+            if 'presented' in item and 'preview_presented' in item else None)
     return {
         'schema': 1, 'metadata': start['metadata'], 'duration_s': duration,
         'measurement': 'software_input_to_presentation' if start['metadata']['mode'] == 'gui' else 'input_to_decode_only',
@@ -65,8 +114,18 @@ def summarize(events):
         'inputs_applied_without_presentation': sum(i['status'] == 'applied' and 'presented' not in i for i in inputs.values()) if gui else None,
         'inputs_applied_without_decode': sum(i['status'] == 'applied' and 'decoded' not in i for i in inputs.values()),
         'inputs_unconfirmed': sum(i['status'] == 'unconfirmed' and 'decoded' not in i for i in inputs.values()),
+        'client_input_samples': len(inputs),
+        'server_input_ticks': len(input_ticks),
+        'server_input_ticks_reusing_sample': sum(bool(i.get('reused')) for i in input_ticks),
+        'server_input_reuse_pct': (100.0 * sum(bool(i.get('reused')) for i in input_ticks) / len(input_ticks)
+                                   if input_ticks else None),
+        'client_samples_per_server_tick': len(inputs) / len(input_ticks) if input_ticks else None,
         'input_to_preview_ready_ms': distribution([i['preview_ready'] for i in inputs.values() if 'preview_ready' in i]),
         'input_to_preview_presentation_ms': distribution([i['preview_presented'] for i in inputs.values() if 'preview_presented' in i]),
+        'preview_input_outcomes': preview_outcomes,
+        'preview_per_input': preview_inputs,
+        'preview_ready_ahead_of_confirmed_decode_ms': distribution(preview_to_decode),
+        'preview_presentation_ahead_of_confirmed_ms': distribution(preview_to_present),
         'input_to_decode_ms': distribution([i['decoded'] for i in inputs.values() if 'decoded' in i]),
         'input_to_presentation_ms': distribution([i['presented'] for i in inputs.values() if 'presented' in i]),
         'received_frames': len(wire), 'decoded_frames': len(received), 'presented_frames': len(presented),

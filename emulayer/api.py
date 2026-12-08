@@ -130,22 +130,42 @@ class Emulator:
             cached = self._children.get(key)
             if cached is not None:
                 return cached
-            request = b"B" + struct.pack("=II", len(parent._snapshot), mask) + parent._snapshot
-            try:
-                # Raw pipe writes can be short for requests larger than PIPE_BUF.
-                view = memoryview(request)
-                while view:
-                    written = self._process.stdin.write(view)
-                    if not written:
-                        raise BrokenPipeError("worker pipe closed")
-                    view = view[written:]
-                snapshot, frame = self._receive()
-            except (OSError, RuntimeError):
-                self.close()
-                raise
-            state = self._state(parent, int(mask), parent.frame_index + 1, snapshot, frame)
+            state = self._branch_snapshot_locked(
+                parent._snapshot, parent.frame_index, int(mask), parent=parent,
+            )
             self._children[key] = state
             return state
+
+    def branch_from_snapshot(self, snapshot: bytes, frame_index: int, mask: int) -> State:
+        """Load `snapshot`, apply `mask` for one frame. Safe across worker threads
+        (each Emulator still serializes its own pipe). Used to expand speculative
+        trees on a pool of emulators in parallel.
+        """
+        if not isinstance(mask, int) or not 0 <= mask <= 1023:
+            raise ValueError("Input must be a 10-bit GBA button mask (0..1023)")
+        if not isinstance(snapshot, (bytes, bytearray)) or not snapshot:
+            raise ValueError("snapshot must be non-empty bytes")
+        with self._lock:
+            self._check_open()
+            return self._branch_snapshot_locked(bytes(snapshot), int(frame_index), int(mask))
+
+    def _branch_snapshot_locked(
+        self, snapshot: bytes, frame_index: int, mask: int, *, parent: State | None = None,
+    ) -> State:
+        request = b"B" + struct.pack("=II", len(snapshot), mask) + snapshot
+        try:
+            # Raw pipe writes can be short for requests larger than PIPE_BUF.
+            view = memoryview(request)
+            while view:
+                written = self._process.stdin.write(view)
+                if not written:
+                    raise BrokenPipeError("worker pipe closed")
+                view = view[written:]
+            next_snapshot, frame = self._receive()
+        except (OSError, RuntimeError):
+            self.close()
+            raise
+        return self._state(parent, int(mask), int(frame_index) + 1, next_snapshot, frame)
 
     def advance(self, mask: int) -> State:
         with self._lock:

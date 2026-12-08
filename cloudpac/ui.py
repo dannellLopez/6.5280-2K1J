@@ -105,9 +105,9 @@ class WindowLayout:
 
 
 def _fit_frame(src_w: int, src_h: int, box_w: int, box_h: int) -> tuple[int, int]:
-    """Largest size with the source aspect ratio that fits in the box."""
-    scale = min(box_w / src_w, box_h / src_h)
-    return max(1, min(box_w, int(src_w * scale))), max(1, min(box_h, int(src_h * scale)))
+    """Largest integer-multiple size that fits. Non-integer scales make pixel-art shimmer."""
+    scale = max(1, min(box_w // src_w, box_h // src_h))
+    return src_w * scale, src_h * scale
 
 
 def layout_window(
@@ -191,13 +191,25 @@ class ControlState:
         self._pointer: set[int] = set()
         self._keyboard: set[int] = set()
         self.held: frozenset[int] = frozenset()
+        self._pressed_edges: set[int] = set()
+        self._released_edges: set[int] = set()
 
     def _publish(self) -> tuple[int, ...] | None:
         new = frozenset(self._pointer | self._keyboard)
         if new == self.held:
             return None
+        self._pressed_edges.update(new - self.held)
+        self._released_edges.update(self.held - new)
         self.held = new
         return tuple(sorted(new))
+
+    def take_edges(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Return and clear button transitions observed since the last sample."""
+        pressed = tuple(sorted(self._pressed_edges))
+        released = tuple(sorted(self._released_edges))
+        self._pressed_edges.clear()
+        self._released_edges.clear()
+        return pressed, released
 
     def pointer_down(self, button_id: int) -> tuple[int, ...] | None:
         if button_id not in self._valid:

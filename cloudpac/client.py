@@ -37,6 +37,7 @@ from .protocol import (
     MSG_INPUT_STATUS,
     MSG_HELLO,
     PROTO_VERSION,
+    MSG_INPUT_TICK,
     Feedback,
     FrameHeader,
     pack_feedback,
@@ -124,6 +125,7 @@ class StreamClient:
         self._held = ()
         self._previewed_seq = 0
         self._pending: dict[int, float] = {}
+        self._preview_inputs: dict[int, dict] = {}
         self._lock = threading.Lock()
         self._t0 = time.monotonic()
         self.closed: asyncio.Event | None = None  # created in connect()
@@ -189,6 +191,9 @@ class StreamClient:
                 elif msg_type == MSG_INPUT_STATUS and self.evaluation:
                     event = json.loads(payload)
                     self.evaluation.emit('input_status', **event)
+                elif msg_type == MSG_INPUT_TICK and self.evaluation:
+                    event = json.loads(payload)
+                    self.evaluation.emit('input_tick', stamp=time.monotonic(), **event)
                 elif msg_type == MSG_BYE:
                     break
                 # Unknown types are ignored so a newer server can add messages.
@@ -209,22 +214,66 @@ class StreamClient:
                                  speculative=header.speculative, alias=bool(header.flags & FLAG_PREVIEW_ALIAS))
         if header.speculative:
             self.stats.previews_received += 1
-            if (self._confirmed and 1 <= header.branch_id <= len(self._branches)
-                    and header.base_tick == self._confirmed[0].tick
-                    and header.tick == header.base_tick + 1
-                    and header.input_seq == self._confirmed[0].input_seq):
+            valid_branch = 1 <= header.branch_id <= len(self._branches)
+            matches_base = bool(self._confirmed and header.base_tick == self._confirmed[0].tick
+                                and header.tick == header.base_tick + 1
+                                and header.input_seq == self._confirmed[0].input_seq)
+            if not valid_branch or not matches_base:
+                if self.evaluation:
+                    self.evaluation.emit(
+                        'preview_rejected', stamp=now, tick=header.tick, base_tick=header.base_tick,
+                        input_seq=header.input_seq,
+                        reason='unknown_branch' if not valid_branch else 'base_mismatch',
+                        confirmed_tick=self._confirmed[0].tick if self._confirmed else None,
+                    )
+            else:
                 buttons = self._branches[header.branch_id - 1]
+                attempt = self._preview_inputs.get(self._seq)
+                if attempt is not None and attempt['buttons'] == buttons:
+                    attempt['candidate_seen'] = True
+                    attempt['candidate_tick'] = header.tick
+                    attempt['candidate_age_ms'] = (now - self._base_arrival) * 1000
+                if self.evaluation:
+                    self.evaluation.emit(
+                        'preview_candidate', stamp=now, tick=header.tick, base_tick=header.base_tick,
+                        input_seq=self._seq, branch_id=header.branch_id, buttons=buttons,
+                        matches_current_input=(buttons == self._held),
+                        age_ms=round((now - self._base_arrival) * 1000, 3),
+                    )
                 if header.flags & FLAG_PREVIEW_ALIAS:
                     if not self.params.get('preview_alias_v1') or len(image) != 1 or not 1 <= image[0] <= len(self._branches):
+                        if self.evaluation:
+                            self.evaluation.emit('preview_rejected', stamp=now, tick=header.tick,
+                                                 base_tick=header.base_tick, input_seq=self._seq,
+                                                 reason='invalid_alias')
                         return
                     target = self._previews.get(self._branches[image[0] - 1])
                     if target is None or target[0].flags & FLAG_PREVIEW_ALIAS:
+                        if self.evaluation:
+                            self.evaluation.emit('preview_rejected', stamp=now, tick=header.tick,
+                                                 base_tick=header.base_tick, input_seq=self._seq,
+                                                 reason='alias_target_missing')
                         return
                     image = target[1]
                 self._previews[buttons] = (header, image)
                 if buttons == self._held and self._seq in self._pending:
                     self._try_preview(buttons, self._seq, self._pending[self._seq])
             return
+        old_base_tick = self._confirmed[0].tick if self._confirmed else None
+        for seq, attempt in list(self._preview_inputs.items()):
+            if attempt['base_tick'] == old_base_tick:
+                if attempt.get('outcome') != 'ready' and self.evaluation:
+                    reason = ('branch_unavailable' if not attempt['branch_available'] else
+                              'candidate_not_received' if not attempt['candidate_seen'] else
+                              attempt.get('last_reason', 'candidate_not_used'))
+                    self.evaluation.emit(
+                        'preview_window_closed', stamp=now, input_seq=seq,
+                        buttons=attempt['buttons'], base_tick=old_base_tick,
+                        candidate_seen=attempt['candidate_seen'],
+                        candidate_tick=attempt.get('candidate_tick'),
+                        candidate_age_ms=attempt.get('candidate_age_ms'), reason=reason,
+                    )
+                self._preview_inputs.pop(seq, None)
         self._previews.clear()
         self._base_arrival = now
         rgb = self._video.decode(image)
@@ -261,48 +310,107 @@ class StreamClient:
             assert self._writer is not None
             self._writer.write(pack_feedback(fb))
 
-    def send_buttons(self, buttons, stamp: float | None = None) -> None:
+    def send_buttons(self, buttons, stamp: float | None = None, *, pressed=(), released=()) -> None:
         """Send the full set of active button ids. Must run on the client's event loop."""
         assert self._writer is not None
         ids = tuple(sorted({int(b) for b in buttons}))
+        pressed_ids = tuple(sorted({int(b) for b in pressed}))
+        released_ids = tuple(sorted({int(b) for b in released}))
+        changed = ids != self._held
         with self._lock:
             self._seq += 1
             seq = self._seq
             t = stamp if stamp is not None else time.monotonic()
             self._pending[seq] = t
         if self.evaluation:
-            self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids)
+            self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids,
+                                 pressed=pressed_ids, released=released_ids)
+        self._preview_inputs[seq] = {
+            'buttons': ids,
+            'base_tick': self._confirmed[0].tick if self._confirmed else None,
+            'branch_available': ids in self._branches,
+            'candidate_seen': ids in self._previews,
+        }
         self.recorded_inputs.append((t - self._t0, ids))
-        self._writer.write(pack_input(seq, ids, time.time()))
+        self._writer.write(pack_input(seq, ids, time.time(), pressed=pressed_ids,
+                                       released=released_ids))
         self._held = ids
-        self.latest = self._confirmed
+        if changed or pressed_ids or released_ids:
+            self.latest = self._confirmed
+            self._previewed_seq = 0
         self._try_preview(ids, seq, t)
 
     def _try_preview(self, ids, seq, t):
-        if self._previewed_seq == seq or self._confirmed is None:
+        attempt = self._preview_inputs.get(seq)
+
+        def note(reason, **fields):
+            if attempt is not None:
+                attempt['last_reason'] = reason
+            if self.evaluation:
+                self.evaluation.emit('preview_attempt', seq=seq, buttons=ids,
+                                     reason=reason, **fields)
+
+        if self._previewed_seq == seq:
+            note('already_previewed')
+            return
+        if self._confirmed is None:
+            note('no_confirmed_base')
+            return
+        if ids not in self._branches:
+            note('branch_unavailable')
             return
         preview = self._previews.get(ids)
         if preview is None:
+            note('candidate_not_received')
             return
         header, image = preview
+        if attempt is not None:
+            attempt['candidate_seen'] = True
+            attempt['candidate_tick'] = header.tick
+            attempt['candidate_age_ms'] = (time.monotonic() - self._base_arrival) * 1000
         expires = self._base_arrival + header.deadline_ms / 1000
-        if header.input_seq != seq - 1 or time.monotonic() >= expires:
+        if header.input_seq > seq:
+            note('input_sequence_mismatch', candidate_tick=header.tick)
+            return
+        if header.base_tick != self._confirmed[0].tick:
+            note('base_tick_mismatch', candidate_tick=header.tick)
+            return
+        if time.monotonic() >= expires:
+            note('expired', candidate_tick=header.tick,
+                 age_ms=round((time.monotonic() - self._base_arrival) * 1000, 3))
+            return
+        current = self.latest[0] if self.latest is not None else None
+        if (current is not None and current.speculative
+                and current.base_tick == header.base_tick
+                and current.branch_id == header.branch_id):
+            self._previewed_seq = seq
             return
         rgb = apply_patch(self._confirmed[1], image)
         ready = time.monotonic()
         if ready >= expires:
+            note('expired_during_patch', candidate_tick=header.tick)
             return
         self.latest = (replace(header, input_seq=seq), rgb)
         self._previewed_seq = seq
+        if attempt is not None:
+            attempt['outcome'] = 'ready'
         self.stats.preview_latencies_ms.append((ready - t) * 1000)
         if self.evaluation:
-            self.evaluation.emit('preview_ready', stamp=ready, tick=header.tick, input_seq=seq)
+            self.evaluation.emit('preview_ready', stamp=ready, tick=header.tick, input_seq=seq,
+                                 buttons=ids, base_tick=header.base_tick,
+                                 input_to_ready_ms=round((ready - t) * 1000, 3),
+                                 preview_age_ms=round((ready - self._base_arrival) * 1000, 3))
+        note('ready', candidate_tick=header.tick,
+             age_ms=round((ready - self._base_arrival) * 1000, 3))
 
-    def send_buttons_threadsafe(self, buttons) -> None:
+    def send_buttons_threadsafe(self, buttons, *, pressed=(), released=()) -> None:
         assert self._loop is not None
         ids = tuple(buttons)
         stamp = time.monotonic()
-        self._loop.call_soon_threadsafe(self.send_buttons, ids, stamp)
+        press_edges, release_edges = tuple(pressed), tuple(released)
+        self._loop.call_soon_threadsafe(
+            lambda: self.send_buttons(ids, stamp, pressed=press_edges, released=release_edges)
+        )
 
     async def close(self, reason="closed") -> None:
         self._video.close()
@@ -320,18 +428,42 @@ class StreamClient:
 
 async def _drive_inputs(client: StreamClient, args: argparse.Namespace) -> None:
     start = time.monotonic()
-    if args.replay:
-        for t, buttons in load_trace(args.replay):
-            await asyncio.sleep(max(0.0, start + t - time.monotonic()))
-            client.send_buttons(buttons)
-    elif args.random_inputs:
-        ids = [button.id for button in client.controls.buttons]
-        if not ids:
-            return
-        rng = random.Random(args.seed)
-        while True:
-            client.send_buttons((rng.choice(ids),))
-            await asyncio.sleep(0.4)
+    fps = max(1, int(client.params.get("fps", 60)))
+    dt = 1.0 / fps
+    trace = load_trace(args.replay) if args.replay else []
+    trace_index = 0
+    button_ids = [button.id for button in client.controls.buttons]
+    rng = random.Random(args.seed)
+    buttons: frozenset[int] = frozenset()
+    pressed_edges: set[int] = set()
+    released_edges: set[int] = set()
+    next_sample = start
+    next_random_change = start
+
+    while True:
+        now = time.monotonic()
+        if args.replay:
+            while trace_index < len(trace) and start + trace[trace_index][0] <= now:
+                new_buttons = frozenset(trace[trace_index][1])
+                pressed_edges.update(new_buttons - buttons)
+                released_edges.update(buttons - new_buttons)
+                buttons = new_buttons
+                trace_index += 1
+        elif args.random_inputs and button_ids and now >= next_random_change:
+            new_buttons = frozenset((rng.choice(button_ids),))
+            pressed_edges.update(new_buttons - buttons)
+            released_edges.update(buttons - new_buttons)
+            buttons = new_buttons
+            next_random_change = now + 0.4
+
+        if now >= next_sample:
+            client.send_buttons(buttons, stamp=now, pressed=pressed_edges, released=released_edges)
+            pressed_edges.clear()
+            released_edges.clear()
+            next_sample += dt
+            if next_sample < now - dt:
+                next_sample = now + dt
+        await asyncio.sleep(max(0.0, next_sample - time.monotonic()))
 
 
 def _make_client(args, mode):
@@ -370,9 +502,10 @@ async def run_headless(args: argparse.Namespace) -> dict:
     return summary
 
 
-def _emit(client: StreamClient, buttons: tuple[int, ...] | None) -> None:
+def _emit(client: StreamClient, buttons: tuple[int, ...] | None,
+          pressed=(), released=()) -> None:
     if buttons is not None:
-        client.send_buttons_threadsafe(buttons)
+        client.send_buttons_threadsafe(buttons, pressed=pressed, released=released)
 
 
 def run_gui(args: argparse.Namespace) -> dict:
@@ -449,14 +582,26 @@ def run_gui(args: argparse.Namespace) -> dict:
     grabbed: int | None = None
     drawn_header = None
     frame_surf = None
+    sample_inputs = not (args.replay or args.random_inputs)
+    input_dt = 1.0 / max(1, int(client.params.get("fps", 60)))
+    next_input_sample = time.monotonic()
+    pending_pressed_edges: set[int] = set()
+    pending_released_edges: set[int] = set()
+    profile_display = args.profile_display
+    profile_last_report = time.monotonic()
+    profile_samples = {name: [] for name in (
+        "event_poll_ms", "frame_build_ms", "draw_ms", "flip_ms", "evaluation_ms", "tick_ms", "loop_ms",
+    )} if profile_display else None
     deadline = None if args.duration is None else time.monotonic() + args.duration
     running = True
     end_reason = "disconnected"
     try:
         while running and client.closed is not None and not client.closed.is_set():
+            loop_started = time.perf_counter() if profile_display else 0.0
             if deadline is not None and time.monotonic() >= deadline:
                 end_reason = "duration"
                 break
+            event_started = time.perf_counter() if profile_display else 0.0
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     running = False
@@ -471,22 +616,47 @@ def run_gui(args: argparse.Namespace) -> dict:
                         continue
                     button_id = keys.get(pygame.key.name(event.key))
                     if button_id is not None:
-                        _emit(client, state.key_down(button_id))
+                        changed = state.key_down(button_id)
+                        if changed is not None and not sample_inputs:
+                            _emit(client, tuple(sorted(state.held)), *state.take_edges())
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     for button in placed:
                         if button.contains(*event.pos):
                             grabbed = button.id
-                            _emit(client, state.pointer_down(button.id))
+                            changed = state.pointer_down(button.id)
+                            if changed is not None and not sample_inputs:
+                                _emit(client, tuple(sorted(state.held)), *state.take_edges())
                             break
                 elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                     if grabbed is not None:
-                        _emit(client, state.pointer_up(grabbed))
+                        changed = state.pointer_up(grabbed)
+                        if changed is not None and not sample_inputs:
+                            _emit(client, tuple(sorted(state.held)), *state.take_edges())
                         grabbed = None
                 elif event.type == pygame.KEYUP:
                     button_id = keys.get(pygame.key.name(event.key))
                     if button_id is not None:
-                        _emit(client, state.key_up(button_id))
+                        changed = state.key_up(button_id)
+                        if changed is not None and not sample_inputs:
+                            _emit(client, tuple(sorted(state.held)), *state.take_edges())
 
+            if sample_inputs:
+                pressed, released = state.take_edges()
+                pending_pressed_edges.update(pressed)
+                pending_released_edges.update(released)
+                sample_now = time.monotonic()
+                if sample_now >= next_input_sample:
+                    _emit(client, tuple(sorted(state.held)),
+                          pending_pressed_edges, pending_released_edges)
+                    pending_pressed_edges.clear()
+                    pending_released_edges.clear()
+                    next_input_sample += input_dt
+                    if next_input_sample < sample_now - input_dt:
+                        next_input_sample = sample_now + input_dt
+
+            if profile_display:
+                profile_samples["event_poll_ms"].append((time.perf_counter() - event_started) * 1000.0)
+            draw_started = time.perf_counter() if profile_display else 0.0
             screen.fill(_BG)
             pygame.draw.rect(
                 screen, _BEZEL, (layout.bezel_x, layout.bezel_y, layout.bezel_w, layout.bezel_h), border_radius=8
@@ -494,11 +664,17 @@ def run_gui(args: argparse.Namespace) -> dict:
             pygame.draw.rect(screen, _SCREEN, (layout.view_x, layout.view_y, layout.view_w, layout.view_h))
             latest = client.latest
             if latest and latest[0] is not drawn_header:
+                frame_build_started = time.perf_counter() if profile_display else 0.0
                 drawn_header = latest[0]
                 rgb = np.ascontiguousarray(latest[1])
                 raw = rgb.tobytes()
                 surf = pygame.image.frombytes(raw, (rgb.shape[1], rgb.shape[0]), "RGB")
+                # Integer nearest-neighbor upscale only (see ui._fit_frame).
                 frame_surf = pygame.transform.scale(surf, (layout.view_w, layout.view_h))
+                if profile_display:
+                    profile_samples["frame_build_ms"].append(
+                        (time.perf_counter() - frame_build_started) * 1000.0
+                    )
             if frame_surf is not None:
                 screen.blit(frame_surf, (layout.view_x, layout.view_y))
             else:
@@ -540,11 +716,43 @@ def run_gui(args: argparse.Namespace) -> dict:
                 view_rect=(layout.view_x, layout.view_y, layout.view_w, layout.view_h),
                 font=hud_font,
             )
+            if profile_display:
+                profile_samples["draw_ms"].append((time.perf_counter() - draw_started) * 1000.0)
+            flip_started = time.perf_counter() if profile_display else 0.0
             pygame.display.flip()
+            if profile_display:
+                profile_samples["flip_ms"].append((time.perf_counter() - flip_started) * 1000.0)
             # Timestamp the frame actually blitted, not a newer network frame.
+            evaluation_started = time.perf_counter() if profile_display else 0.0
             if latest and frame_surf is not None and client.evaluation:
                 client.evaluation.present(latest[0], latest[1])
+            if profile_display and client.evaluation:
+                profile_samples["evaluation_ms"].append(
+                    (time.perf_counter() - evaluation_started) * 1000.0
+                )
+            tick_started = time.perf_counter() if profile_display else 0.0
             clock.tick(60)
+            if profile_display:
+                profile_samples["tick_ms"].append((time.perf_counter() - tick_started) * 1000.0)
+                profile_samples["loop_ms"].append((time.perf_counter() - loop_started) * 1000.0)
+                now = time.monotonic()
+                if now - profile_last_report >= 5.0:
+                    def percentiles(values):
+                        if not values:
+                            return "n=0"
+                        values = sorted(values)
+                        p50 = values[(len(values) - 1) // 2]
+                        p95 = values[min(len(values) - 1, int((len(values) - 1) * 0.95))]
+                        return f"n={len(values)} p50={p50:.2f} p95={p95:.2f} max={values[-1]:.2f}"
+
+                    report = " ".join(
+                        f"{name}({percentiles(values)})"
+                        for name, values in profile_samples.items()
+                    )
+                    print(f"display-profile {report}", flush=True)
+                    for values in profile_samples.values():
+                        values.clear()
+                    profile_last_report = now
     finally:
         if args.screenshot and screen is not None:
             from PIL import Image
@@ -577,6 +785,8 @@ def main() -> None:
     p.add_argument("--record", help="write the buttons sent to this trace file")
     p.add_argument("--screenshot", help="save the last frame (headless) or the window (GUI) to this PNG")
     p.add_argument("--evaluation", help="write evaluation JSONL and a .summary.json sidecar (new path)")
+    p.add_argument("--profile-display", action="store_true",
+                   help="report GUI loop, draw, flip, and frame conversion timings every 5 seconds")
     p.add_argument("--run-label", default="unspecified", help="experiment/network profile label")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()

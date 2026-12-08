@@ -63,6 +63,16 @@ Compare modes using
 the same trace, network profile, ROM, frame rate, and machine configuration.
 Run one client at a time. Alternate mode order across repeated experiments.
 
+When speculation is enabled, the server limits preview computation to a
+fraction of each tick (`--preview-compute-budget-fraction`, default 0.4) and
+reserves a margin before the next authoritative tick
+(`--preview-deadline-margin-ms`, default 1). Its periodic logs separate
+`base_work_ms`, `preview_ms`, and `preview_branch_ms`, and include preview stop
+reasons and tick overruns. `--scheduler minimal` adapts to network queue/loss;
+it does not budget CPU. Preview bytes use 90% of measured link headroom by
+default (`--preview-network-headroom-fraction`); a configured
+`--stream-budget-kbps` adds a separate per-tick ceiling.
+
 Regenerate reports from any collection of logs:
 
 ```bash
@@ -86,6 +96,11 @@ a smoke test has too few inputs for a reliable tail-latency estimate.
 | `inputs_applied_without_decode` | Server confirms application, but no frame with that sequence was decoded before session end. |
 | `inputs_applied_without_presentation` | Server confirms application, but no matching frame was presented. GUI only. |
 | `inputs_unconfirmed` | Neither application/supersession nor a matching decoded frame was observed. Includes inputs still in flight at exit. |
+| `client_input_samples` | Full held-state samples emitted at the negotiated game frame rate. |
+| `server_input_ticks` | Emulator ticks with an explicit input-state record. |
+| `server_input_ticks_reusing_sample` | Ticks where the server had no newer client sample and reused the previous one. |
+| `server_input_reuse_pct` | Share of server ticks that reused the previous sample. |
+| `client_samples_per_server_tick` | Client sample count divided by recorded server ticks; network timing can make this differ from 1. |
 | `decoded_fps`, `presented_fps` | Decoded or newly presented game ticks divided by connected session time. Presenting the same tick repeatedly does not increase presented FPS. |
 | `presentation_interval_ms` | Time between newly presented game ticks. GUI only. |
 | `stall_count`, `stall_excess_ms` | Gaps longer than 100 ms and their excess beyond 100 ms. Includes a frozen final frame through session end; excludes initial startup. GUI only. |
@@ -111,10 +126,11 @@ longer counts all earlier pending inputs as answered.
 
 ## Logging and reproducibility
 
-Events are `session`, `input`, `input_status`, `received`, `decoded`, `presented`,
-and `end`. Time `t` is seconds since the evaluation session began. Correlate by
-input sequence and game tick, not by cross-machine wall clocks. The server sends
-optional input-status events only when the client requests evaluation.
+Events are `session`, `input`, `input_status`, `input_tick`, `received`, `decoded`,
+`presented`, and `end`. Time `t` is seconds since the evaluation session began.
+Correlate by input sequence and game tick, not by cross-machine wall clocks.
+The server sends input-status and per-tick input records only when the client
+requests evaluation.
 
 Session metadata records the profile label, client platform/Python, client Git
 revision and dirty flag, trace hash (for replay), requested duration, server

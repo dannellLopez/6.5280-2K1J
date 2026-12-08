@@ -120,8 +120,22 @@ def main() -> None:
     p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255")
     p.add_argument("--preview-order", choices=["probability", "roundrobin"], default=None,
                    help="pass through to the server preview ranking")
+    p.add_argument("--preview-compute-budget-fraction", type=float, default=None,
+                   help="maximum per-tick fraction used for speculative preview work")
+    p.add_argument("--preview-tree-depth", type=int, default=None,
+                   help="max speculative input depth to precompute")
+    p.add_argument("--preview-tree-nodes", type=int, default=None,
+                   help="max nodes retained in the prediction tree")
+    p.add_argument("--tree-workers", type=int, default=None,
+                   help="parallel mGBA workers for speculative tree expansion")
+    p.add_argument("--preview-deadline-margin-ms", type=float, default=None,
+                   help="reserve before each authoritative tick deadline")
+    p.add_argument("--preview-network-headroom-fraction", type=float, default=None,
+                   help="fraction of measured link headroom available to previews")
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=int, default=None)
+    p.add_argument("--keyframe-interval", type=int, default=None,
+                   help="I-frame every N frames (1=intra-only); pass through to the server")
     p.add_argument("--scheduler", choices=["off", "minimal"], default=None,
                    help="pass through to the server frame scheduler")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -166,8 +180,22 @@ def main() -> None:
         server_args += ["--speculative-branches", str(args.speculative_branches)]
     if args.preview_order is not None:
         server_args += ["--preview-order", args.preview_order]
+    if args.preview_compute_budget_fraction is not None:
+        server_args += ["--preview-compute-budget-fraction", str(args.preview_compute_budget_fraction)]
+    if args.preview_tree_depth is not None:
+        server_args += ["--preview-tree-depth", str(args.preview_tree_depth)]
+    if args.preview_tree_nodes is not None:
+        server_args += ["--preview-tree-nodes", str(args.preview_tree_nodes)]
+    if args.tree_workers is not None:
+        server_args += ["--tree-workers", str(args.tree_workers)]
+    if args.preview_deadline_margin_ms is not None:
+        server_args += ["--preview-deadline-margin-ms", str(args.preview_deadline_margin_ms)]
+    if args.preview_network_headroom_fraction is not None:
+        server_args += ["--preview-network-headroom-fraction", str(args.preview_network_headroom_fraction)]
     if args.quality is not None:
         server_args += ["--quality", str(args.quality)]
+    if args.keyframe_interval is not None:
+        server_args += ["--keyframe-interval", str(args.keyframe_interval)]
     if args.scheduler is not None:
         server_args += ["--scheduler", args.scheduler]
     if args.verbose:
