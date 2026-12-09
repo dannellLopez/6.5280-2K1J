@@ -46,6 +46,10 @@ def main(argv=None):
     p.add_argument("--quality", type=int, default=90)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--hold", type=int, default=12, help="mean ticks a random direction is held")
+    p.add_argument("--warmup", type=int, default=0,
+                   help="ticks to run before measuring, so an emulated ROM can leave its title screen")
+    p.add_argument("--start-ticks", type=int, nargs="*", default=[120, 240, 360, 480],
+                   help="warm-up ticks on which Start is pressed (ignored without --warmup)")
     p.add_argument("--json", help="write the result here")
     args = p.parse_args(argv)
 
@@ -55,6 +59,9 @@ def main(argv=None):
     labels = {b.label.casefold(): b.id for b in game.controls().buttons}
     branches = [(labels[name],) for name in ("up", "down", "left", "right")] + [()]
     rng = random.Random(args.seed)
+    start = labels.get("start")
+    for tick in range(1, args.warmup + 1):
+        game.step([start] if start is not None and tick in args.start_ticks else [])
     held, left = (), 0
     box_sizes, block_sizes, chose_blocks, identical = [], [], 0, 0
     worst_error, apply_ms = 0, []
@@ -64,7 +71,7 @@ def main(argv=None):
             if left <= 0:
                 held, left = rng.choice(branches), max(1, int(rng.expovariate(1 / args.hold)))
             left -= 1
-            if tick % args.stride == 0 and tick > 60:  # skip the boot frames
+            if tick % args.stride == 0 and (args.warmup or tick > 60):  # skip the boot frames
                 snapshot, base = game.snapshot(), game.render()
                 for edge in branches:
                     for _ in range(args.stride):
