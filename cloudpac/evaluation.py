@@ -186,7 +186,7 @@ class Evaluation:
             if identity != self.last_presented:
                 self.last_presented = identity
                 self.emit('presented', tick=header.tick, input_seq=header.input_seq,
-                          speculative=header.speculative)
+                          speculative=header.speculative, base_tick=header.base_tick)
 
     def close(self, reason='closed'):
         with self.lock:

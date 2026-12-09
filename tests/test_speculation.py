@@ -156,3 +156,61 @@ def test_shared_patch_and_budget_admission():
     writer.reset_mock()
     asyncio.run(StreamServer._send_previews(*args, share=True, remaining=len(original) - 1))
     writer.write.assert_not_called()
+
+
+def test_preview_path_follows_input_history_through_confirmation():
+    import numpy as np
+
+    from cloudpac.protocol import FLAG_PREVIEW_PATH, pack_preview_path
+
+    client = StreamClient('unused')
+    client._writer = Mock()
+    client.params.update(preview_path_depth=3, frame_stride=2, fps=60)
+    client._branches = ((7,), (8,))
+    base = FrameHeader(10, 10, 0, time.time(), 1000)
+    rgb = np.zeros((32, 32, 3), dtype=np.uint8)
+    codec = StreamCodec()
+    client._on_frame(base, codec.encode(rgb), 50)
+    first = replace(base, tick=12, flags=FLAG_SPECULATIVE, branch_id=1)
+    second = replace(first, tick=14, flags=FLAG_SPECULATIVE | FLAG_PREVIEW_PATH)
+    third = replace(second, tick=16)
+    white = 255 - rgb
+    client._on_frame(first, encode_patch(rgb, white, 95), 50)
+    client._on_frame(second, pack_preview_path((1, 2), encode_patch(white, rgb, 95)), 50)
+    client._on_frame(third, pack_preview_path((1, 2, 2), encode_patch(rgb, white, 95)), 50)
+    client.send_buttons([7])
+    assert client.latest[0].tick == 12 and client.latest[1].min() > 250
+    confirmed = replace(base, tick=12, base_tick=12, input_seq=1)
+    client._on_frame(confirmed, codec.encode(white), 50)
+    client.send_buttons([8])
+    assert client.latest[0].tick == 14 and client.latest[1].max() < 5
+    client.send_buttons([8])
+    assert client.latest[0].tick == 16 and client.latest[1].min() > 250
+    # Tick 14 skipped seq 2. Its history cannot confirm this preview.
+    bad = replace(confirmed, tick=14, base_tick=14, input_seq=3)
+    client._on_frame(bad, codec.encode(rgb), 50)
+    assert client.latest[0] == bad and not client._preview_windows
+
+
+def test_server_sends_two_step_patches_in_path_order():
+    from cloudpac.protocol import FLAG_PREVIEW_PATH, unpack_preview_path
+    from cloudpac.spectree import PredictionTree
+
+    game = StubPacman()
+    for _ in range(5):
+        game.step([])
+    base = FrameHeader(game.tick, game.tick, 0, time.time(), 100)
+    writer = Mock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    tree = PredictionTree(branches=[(1,), (2,)], max_depth=2, stride=2)
+    asyncio.run(StreamServer._expand_tree_and_send(
+        tree, game, writer, NetworkMonitor(65536), base, 95, time.monotonic() + 5,
+        game.render(), max_new=4, path_depth=2,
+    ))
+    frames = [unpack_frame(call.args[0][5:]) for call in writer.write.call_args_list]
+    assert len(frames) >= 2
+    assert frames[0][0].tick == base.tick + 2
+    assert frames[1][0].flags & FLAG_PREVIEW_PATH
+    assert frames[1][0].tick == base.tick + 4
+    assert unpack_preview_path(frames[1][1])[0] == (1, 1)
+    assert game.tick == base.tick

@@ -32,6 +32,7 @@ from .controls import Controls
 from .preview import apply_patch
 from .protocol import (
     FLAG_PREVIEW_ALIAS,
+    FLAG_PREVIEW_PATH,
     MSG_BYE,
     MSG_FRAME,
     MSG_INPUT_STATUS,
@@ -47,6 +48,7 @@ from .protocol import (
     read_message,
     unpack_frame,
     unpack_hello,
+    unpack_preview_path,
 )
 from .hud import Telemetry, draw_hud
 from .replay import load_trace, save_trace
@@ -98,6 +100,14 @@ class Stats:
         return out
 
 
+@dataclass
+class PreviewWindow:
+    header: FrameHeader
+    rgb: np.ndarray
+    arrival: float
+    patches: dict[tuple[int, ...], tuple[FrameHeader, bytes]] = field(default_factory=dict)
+
+
 class StreamClient:
     """Network side of the client. All coroutines run on one asyncio loop;
     `send_buttons_threadsafe` may be called from any thread (e.g. a GUI thread)."""
@@ -114,8 +124,11 @@ class StreamClient:
         self.latest: tuple[FrameHeader, np.ndarray] | None = None
         self._confirmed: tuple[FrameHeader, np.ndarray] | None = None
         self._base_arrival = 0.0
+        self._last_path_confirmation = 0
         self._branches: tuple[tuple[int, ...], ...] = ()
         self._previews: dict[tuple[int, ...], tuple[FrameHeader, bytes]] = {}
+        self._preview_windows: dict[int, PreviewWindow] = {}
+        self._input_history: dict[int, tuple[int, ...] | None] = {}
         self.stats = Stats()
         self.telemetry = Telemetry()
         self.recorded_inputs: list[tuple[float, tuple[int, ...]]] = []
@@ -148,7 +161,7 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, evaluation=bool(self._evaluation_path)))
+        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, preview_path_v1=True, evaluation=bool(self._evaluation_path)))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -176,6 +189,9 @@ class StreamClient:
         self._branches = tuple(tuple(ids) for ids in self.params.get("preview_buttons", []))
         self._confirmed = self.latest = None
         self._previews.clear()
+        self._preview_windows.clear()
+        self._input_history.clear()
+        self._last_path_confirmation = 0
         self.stats = Stats()
         self.telemetry = Telemetry()
         self._t0 = time.monotonic()
@@ -219,6 +235,13 @@ class StreamClient:
                                  speculative=header.speculative, alias=bool(header.flags & FLAG_PREVIEW_ALIAS))
         if header.speculative:
             self.stats.previews_received += 1
+            if header.flags & FLAG_PREVIEW_PATH:
+                try:
+                    path, patch = unpack_preview_path(image)
+                except ValueError:
+                    return
+                self._receive_path(header, path, patch)
+                return
             valid_branch = 1 <= header.branch_id <= len(self._branches)
             matches_base = bool(self._confirmed and header.base_tick == self._confirmed[0].tick
                                 and header.tick == header.base_tick + self.params.get("frame_stride", 1)
@@ -261,6 +284,9 @@ class StreamClient:
                         return
                     image = target[1]
                 self._previews[buttons] = (header, image)
+                if self.params.get("preview_path_depth", 1) > 1:
+                    self._receive_path(header, (header.branch_id,), image)
+                    return
                 if buttons == self._held and self._seq in self._pending:
                     self._try_preview(buttons, self._seq, self._pending[self._seq])
             return
@@ -286,7 +312,13 @@ class StreamClient:
         if self.evaluation:
             self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
                                  input_seq=header.input_seq, decode_ms=(decoded_at - now) * 1000)
-        self._confirmed = self.latest = (header, rgb)
+        current = self.latest
+        self._confirmed = (header, rgb)
+        self._reconcile_paths(header)
+        if not (current is not None and current[0].speculative
+                and current[0].tick > header.tick
+                and current[0].base_tick in self._preview_windows):
+            self.latest = self._confirmed
         self.telemetry.note_frame(now)
         with self._lock:
             # Only the exact sequence is known to have produced this frame.
@@ -296,6 +328,95 @@ class StreamClient:
                 self.stats.latencies_ms.append((decoded_at - stamp) * 1000)
             for seq in [s for s in self._pending if s <= header.input_seq]:
                 self._pending.pop(seq)
+
+    def _history_path(self, start: int, end: int) -> tuple[int, ...] | None:
+        path = []
+        for seq in range(start + 1, end + 1):
+            buttons = self._input_history.get(seq)
+            if buttons not in self._branches:
+                return None
+            path.append(self._branches.index(buttons) + 1)
+        return tuple(path)
+
+    def _receive_path(self, header, path, patch):
+        depth = self.params.get("preview_path_depth", 1)
+        stride = self.params.get("frame_stride", 1)
+        if (depth <= 1 or not self._confirmed or not 1 <= len(path) <= depth
+                or path[0] != header.branch_id or any(not 1 <= i <= len(self._branches) for i in path)
+                or header.base_tick != self._confirmed[0].tick
+                or header.input_seq != self._confirmed[0].input_seq
+                or header.tick != header.base_tick + len(path) * stride):
+            return
+        window = self._preview_windows.get(header.base_tick)
+        if window is None:
+            window = PreviewWindow(*self._confirmed, self._base_arrival)
+            self._preview_windows[header.base_tick] = window
+        if len(path) > 1 and path[:-1] not in window.patches:
+            return
+        window.patches[path] = (header, patch)
+        if self.evaluation:
+            self.evaluation.emit("preview_path_received", base_tick=header.base_tick, tick=header.tick,
+                                 path=path, depth=len(path))
+        stamp = self._pending.get(self._seq)
+        if stamp is not None:
+            self._try_path(self._held, self._seq, stamp)
+
+    def _reconcile_paths(self, confirmed):
+        stride = self.params.get("frame_stride", 1)
+        for base, window in list(self._preview_windows.items()):
+            depth, remainder = divmod(confirmed.tick - base, stride)
+            prefix = None
+            if not remainder and 0 < depth < self.params.get("preview_path_depth", 1):
+                if confirmed.input_seq == window.header.input_seq + depth:
+                    prefix = self._history_path(window.header.input_seq, confirmed.input_seq)
+            # Accept only paths that extend a confirmed prefix, with one matching
+            # input per display boundary. A jump may hide a superseded input.
+            if (prefix not in window.patches
+                    or confirmed.tick != self._last_path_confirmation + stride):
+                del self._preview_windows[base]
+                continue
+            window.patches = {path: payload for path, payload in window.patches.items()
+                              if path[:min(depth, len(path))] == prefix[:len(path)]}
+        self._last_path_confirmation = confirmed.tick
+
+    def _try_path(self, ids, seq, stamp):
+        if self._previewed_seq == seq or not self._confirmed:
+            return
+        stride = self.params.get("frame_stride", 1)
+        interval = stride / self.params.get("fps", 60)
+        depth = self.params.get("preview_path_depth", 1)
+        for base, window in reversed(self._preview_windows.items()):
+            steps = seq - window.header.input_seq
+            if not 1 <= steps <= depth:
+                continue
+            path = self._history_path(window.header.input_seq, seq)
+            candidate = window.patches.get(path)
+            if not candidate:
+                continue
+            header, _ = candidate
+            if header.tick <= self._confirmed[0].tick:
+                continue
+            expires = window.arrival + header.deadline_ms / 1000 + (steps - 1) * interval
+            if time.monotonic() >= expires:
+                continue
+            rgb = window.rgb
+            for i in range(1, steps + 1):
+                rgb = apply_patch(rgb, window.patches[path[:i]][1])
+            ready = time.monotonic()
+            if ready >= expires:
+                continue
+            self.latest = replace(header, input_seq=seq), rgb
+            self._previewed_seq = seq
+            attempt = self._preview_inputs.get(seq)
+            if attempt is not None:
+                attempt.update(outcome="ready", candidate_seen=True, candidate_tick=header.tick)
+            self.stats.preview_latencies_ms.append((ready - stamp) * 1000)
+            if self.evaluation:
+                self.evaluation.emit("preview_ready", stamp=ready, tick=header.tick, input_seq=seq,
+                                     buttons=ids, base_tick=base, depth=steps, path=path,
+                                     input_to_ready_ms=(ready - stamp) * 1000,
+                                     preview_age_ms=(ready - window.arrival) * 1000)
+            return
 
     async def _feedback_loop(self, interval: float = 1.0) -> None:
         last_frames, last_bytes, last_t = 0, 0, time.monotonic()
@@ -340,10 +461,17 @@ class StreamClient:
         self._writer.write(pack_input(seq, ids, time.time(), pressed=pressed_ids,
                                        released=released_ids))
         self._held = ids
+        depth = self.params.get("preview_path_depth", 1)
+        if depth > 1:
+            self._input_history[seq] = ids if set(pressed_ids).issubset(ids) else None
+            self._input_history.pop(seq - 2 * depth, None)
         if changed or pressed_ids or released_ids:
             self.latest = self._confirmed
             self._previewed_seq = 0
-        self._try_preview(ids, seq, t)
+        if depth > 1:
+            self._try_path(ids, seq, t)
+        else:
+            self._try_preview(ids, seq, t)
 
     def _try_preview(self, ids, seq, t):
         attempt = self._preview_inputs.get(seq)

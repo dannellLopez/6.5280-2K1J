@@ -27,6 +27,7 @@ from .netmon import NetworkMonitor
 from .preview import encode_patch
 from .protocol import (
     FLAG_PREVIEW_ALIAS,
+    FLAG_PREVIEW_PATH,
     FLAG_SPECULATIVE,
     MSG_BYE,
     MSG_FEEDBACK,
@@ -39,6 +40,7 @@ from .protocol import (
     FrameHeader,
     pack_frame,
     pack_hello,
+    pack_preview_path,
     read_message,
     unpack_feedback,
     unpack_hello,
@@ -183,13 +185,17 @@ class StreamServer:
                 choices = ([(b.id,) for b in preferred] + [()]
                            + [(b.id,) for b in remaining])
                 branches = choices[:self.speculative_branches]
+            path_depth = min(self.preview_tree_depth, 255) if (
+                branches and hello.get("preview_path_v1") is True
+            ) else 1
             share = self.share_previews and hello.get("preview_alias_v1") is True
             writer.write(
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
                     fps=fps, input_fps=fps / stride, display_fps=fps / stride, frame_stride=stride,
                     codec=CODEC_ID, controls=catalog.to_json(),
-                    preview_buttons=branches, preview_alias_v1=share, stream_budget_kbps=self.stream_budget_kbps,
+                    preview_buttons=branches, preview_alias_v1=share,
+                    preview_path_depth=path_depth, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, input_tick=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
                     rom_sha256=getattr(getattr(source, '_game', None), '_rom_hash', None),
@@ -197,7 +203,7 @@ class StreamServer:
                 )  # fmt: skip
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
-            await self._session(reader, writer, source, stride=stride, branches=branches, share=share, evaluation=bool(hello.get('evaluation')))
+            await self._session(reader, writer, source, stride=stride, branches=branches, share=share, path_depth=path_depth, evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -208,7 +214,7 @@ class StreamServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False, evaluation=False) -> None:
+    async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False, path_depth=1, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         state = {
@@ -346,6 +352,10 @@ class StreamServer:
                 tree_hit = False
                 if tree is not None and display_tick:
                     rgb, tree_hit = tree.advance(source, step_buttons)
+                    if tree_hit and stride > 1 and held_buttons != step_buttons:
+                        # The boundary can consume a tap that is no longer held.
+                        # Its descendants assumed the tap would stay held.
+                        tree.reset(source.snapshot(), rgb, source.tick)
                     tree.root_held = held_buttons
                     tree_hits += int(tree_hit)
                     tree_misses += int(not tree_hit)
@@ -449,7 +459,8 @@ class StreamServer:
                                 decision.quality, preview_cutoff, rgb,
                                 share=share, remaining=remaining, order=order,
                                 budget_ms=preview_budget_ms,
-                                max_new=max(1, min(3, len(branches))),
+                                max_new=max(1, min(3, len(branches))) + path_depth - 1,
+                                path_depth=path_depth,
                             )
                             _note_expand_wave(preview_result["work_ms"])
                         elif _depth1_missing() > 0:
@@ -603,8 +614,9 @@ class StreamServer:
         order: list[int] | None = None,
         budget_ms: float = float("inf"),
         max_new: int | None = 2,
+        path_depth: int = 1,
     ) -> dict:
-        """Grow the standing prediction tree, then ship depth-1 patches."""
+        """Grow the standing tree, then send parent patches before descendants."""
         started = time.perf_counter()
         result = {
             "work_ms": 0.0, "branch_ms": [], "attempted": 0,
@@ -619,7 +631,7 @@ class StreamServer:
 
         expand = tree.expand(
             source, order=order, budget_ms=budget_ms, cutoff=cutoff,
-            max_new=max_new,
+            max_new=max_new, follow_paths=path_depth > 1,
         )
         result["attempted"] = expand["attempted"]
         result["expanded"] = expand["expanded"]
@@ -633,17 +645,24 @@ class StreamServer:
             return result
 
         sent_pixels: dict[bytes, int] = {}
-        root_rgb = tree.root.rgb
-        by_branch = {
-            child.branch_id: child
-            for child in tree.depth1_children()
-            if child.branch_id is not None
-        }
-        # Prefer the ranked catalog order so likely buttons ship first.
-        prefer = [i + 1 for i in (order if order is not None else range(len(tree.branches)))]
-        for branch_id in prefer:
-            child = by_branch.get(branch_id)
-            if child is None or child.preview_sent:
+        indices = order if order is not None else range(len(tree.branches))
+
+        def candidates(parent, path=()):
+            if len(path) >= path_depth:
+                return
+            ranked = indices
+            if path:
+                ranked = sorted(indices, key=lambda i: tree.branches[i] != parent.edge)
+            for index in ranked:
+                child = parent.children.get(tree.branches[index])
+                if child is not None:
+                    child_path = (*path, index + 1)
+                    yield parent, child, child_path
+                    if child.preview_sent:
+                        yield from candidates(child, child_path)
+
+        for parent, child, path in candidates(tree.root):
+            if child.preview_sent:
                 continue
             if writer.transport.get_write_buffer_size():
                 result["stop_reason"] = "write_queue"
@@ -652,16 +671,23 @@ class StreamServer:
                 result["stop_reason"] = "tick_deadline_margin"
                 break
             flags = FLAG_SPECULATIVE
-            key = child.rgb.tobytes() if share else None
+            branch_id = path[0]
+            key = child.rgb.tobytes() if share and len(path) == 1 else None
             alias = sent_pixels.get(key) if key is not None else None
-            if alias is None:
-                image = encode_patch(root_rgb, child.rgb, quality)
-            else:
+            if alias is not None:
                 image = bytes([alias])
                 flags |= FLAG_PREVIEW_ALIAS
+            else:
+                image = encode_patch(parent.rgb, child.rgb, quality)
+            if len(path) > 1:
+                flags |= FLAG_PREVIEW_PATH
+                image = pack_preview_path(path, image)
+            if time.monotonic() >= cutoff:
+                result["stop_reason"] = "tick_deadline_margin"
+                break
             header = FrameHeader(
-                base.tick + tree.stride, base.tick, base.input_seq, base.server_ts,
-                base.deadline_ms, flags, child.branch_id,
+                child.tick, base.tick, base.input_seq, base.server_ts,
+                base.deadline_ms, flags, branch_id,
             )
             frame = pack_frame(header, image)
             if remaining is not None:
@@ -673,7 +699,7 @@ class StreamServer:
             child.preview_sent = True
             result["sent"] += 1
             if share and alias is None and image and key is not None:
-                sent_pixels[key] = child.branch_id
+                sent_pixels[key] = branch_id
             netmon.note_frame_sent(len(frame))
             if remaining is not None and remaining < header_size:
                 result["stop_reason"] = "byte_budget"

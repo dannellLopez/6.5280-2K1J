@@ -122,6 +122,7 @@ class PredictionTree:
         budget_ms: float,
         cutoff: float,
         max_new: int | None = None,
+        follow_paths: bool = False,
     ) -> dict:
         """BFS-expand missing children until time/node budget is exhausted.
 
@@ -165,7 +166,7 @@ class PredictionTree:
             try:
                 tick_i = int(tick)
             except (TypeError, ValueError):
-                tick_i = parent.tick + 1
+                tick_i = parent.tick + self.stride
             child = TreeNode(
                 edge=key,
                 snapshot=snap,
@@ -181,7 +182,8 @@ class PredictionTree:
             result["branch_ms"].append(branch_ms)
 
         try:
-            for parent in frontier:
+            while frontier:
+                parent = frontier.pop(0)
                 if parent.depth >= self.max_depth:
                     continue
                 if timed_out():
@@ -191,7 +193,15 @@ class PredictionTree:
                     break
 
                 missing: list[tuple[int, ...]] = []
-                for index in indices:
+                preferred = indices
+                if follow_paths and parent.depth:
+                    # Extend a held input first, then try other transitions.
+                    preferred = sorted(indices, key=lambda i: self.branches[i] != parent.edge)
+                for index in preferred:
+                    if follow_paths and max_new is not None:
+                        wave_limit = max(1, max_new - self.max_depth + 1) if not parent.depth else 1
+                        if len(missing) >= wave_limit:
+                            break
                     if self.nodes + len(missing) >= self.max_nodes:
                         break
                     if max_new is not None and result["expanded"] + len(missing) >= max_new:
@@ -209,6 +219,7 @@ class PredictionTree:
                     break
 
                 result["attempted"] += len(missing)
+                first_new = result["expanded"]
                 branch_started = time.perf_counter()
                 # All siblings share the same k-1 ticks before the input boundary.
                 prefix = parent.snapshot
@@ -262,6 +273,13 @@ class PredictionTree:
                             source.tick,
                             (time.perf_counter() - one_started) * 1000.0,
                         )
+                if follow_paths:
+                    # Finish likely paths while there is still time to send them.
+                    # Adding another sibling alone only improves coverage at depth one.
+                    frontier[:0] = [
+                        child for child in result["new_nodes"][first_new:]
+                        if child.depth < self.max_depth
+                    ]
                 if max_new is not None and result["expanded"] >= max_new:
                     result["stop_reason"] = "max_new"
                     break
@@ -308,13 +326,12 @@ class PredictionTree:
 
     def _redepth(self, node: TreeNode, depth: int) -> None:
         node.depth = depth
+        # A new root changes the base tick and path for every descendant.
+        node.preview_sent = False
         if depth == 0:
             node.branch_id = None
-            node.preview_sent = False
         for child in node.children.values():
             child.branch_id = self._branch_id.get(child.edge) if depth == 0 else None
-            # Previews are relative to the current root; mark unsent after promote.
-            child.preview_sent = False if depth == 0 else child.preview_sent
             self._redepth(child, depth + 1)
 
     def _count(self, node: TreeNode) -> int:

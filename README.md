@@ -63,18 +63,26 @@ directions. For mGBA, five covers the four directions plus release; larger
 counts add other single-button inputs. Button combinations still run through
 normal authoritative simulation.
 
-After sending a confirmed frame the server restores the same snapshot for each
-alternative and simulates to the next display tick. It sends a patch covering changed codec
-blocks. By default a sticky Markov predictor ranks branches so limited preview
-budget prefers likely next inputs (`--preview-order probability`). Use
-`roundrobin` to rotate instead. Preview work is capped to a fraction of each
-tick (default 0.4) and stops before the next authoritative tick, with a 1 ms
-deadline margin. Server logs report base-frame and preview compute times,
-branch counts, stop reasons, and tick overruns. The network scheduler still
-handles queue pressure separately; preview bytes use measured link headroom
-(default 90%) and any explicit `--stream-budget-kbps` cap. The client selects a matching patch for its next input while
-the base frame is current, including patches arriving while the input is
-pending. Each confirmed frame replaces the preview, even at the same tick.
+The server predicts possible inputs at upcoming display ticks. Each tree edge
+advances one display interval and applies its new input on the final emulator
+tick. Clients that support prediction paths can receive multiple frames ahead.
+Each preview patch references its parent and carries the ordered inputs needed
+to reach it. The client follows a cached path as samples match and discards
+paths that disagree with a confirmed frame. Older clients receive one interval.
+
+Set `--preview-tree-depth` to limit how far ahead to compute and send. For example:
+
+```bash
+python -m cloudpac.play --source mgba --rom roms/pacman.gba --windowed \
+  --display-fps 20 --speculative-branches 5 --preview-tree-depth 2 \
+  --stream-budget-kbps 8000
+```
+
+The server prioritizes confirmed frames and admits previews from the remaining
+per-display byte budget. The predictor ranks candidate inputs and tries held
+continuations first deeper in the tree. Work stops near the next emulator tick
+or when the write queue is busy. A depth setting is an upper bound. The number
+of paths that actually reach the client depends on available time and bandwidth.
 
 To compare, run a fixed replay with and without the flag. Headless summaries
 report confirmed FPS, total bandwidth, previewed inputs, input-to-preview-ready

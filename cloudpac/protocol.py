@@ -51,7 +51,12 @@ state, input sequence, and display deadline":
     pixels or x:u16 y:u16 followed by an independent intra-coded rectangle.
     Negotiated preview_alias_v1 allows a one-byte reference to an earlier
     nonempty sibling patch from the same base, identified by branch_id.
-    flags        bit 0: speculative, bit 1: sibling patch reference
+    With client HELLO preview_path_v1=true, preview_path_depth is the maximum
+    delivered depth in display intervals. A deeper FRAME has flag bit 2 and
+    payload count:u8, branches:u8[count], patch. The indices identify successive
+    inputs from the confirmed root. The patch uses the preceding path prefix
+    as its reference. The server sends that prefix first.
+    flags        bit 0: speculative, bit 1: sibling patch reference, bit 2: input path
     branch_id    which speculative alternative (0 = the actual state)
 """
 
@@ -77,6 +82,21 @@ MSG_INPUT_TICK = 7  # JSON: tick, seq, held state, edges, reused
 FLAG_SPECULATIVE = 0x01
 # Negotiated preview_alias_v1: payload is the full patch's branch_id (u8), same base.
 FLAG_PREVIEW_ALIAS = 0x02
+# Negotiated preview_path_v1: length, catalog indices, then the patch.
+# The patch is relative to its parent. base_tick stays the confirmed root.
+FLAG_PREVIEW_PATH = 0x04
+
+
+def pack_preview_path(path: tuple[int, ...], patch: bytes) -> bytes:
+    return bytes((len(path), *path)) + patch
+
+
+def unpack_preview_path(payload: bytes) -> tuple[tuple[int, ...], bytes]:
+    if not payload or not payload[0] or len(payload) <= payload[0]:
+        raise ValueError("invalid preview path")
+    end = payload[0] + 1
+    return tuple(payload[1:end]), payload[end:]
+
 
 _MSG = struct.Struct("!BI")
 _INPUT_HEAD = struct.Struct("!IdH")  # seq, client_ts, count; ids follow, trailing bytes ignored
