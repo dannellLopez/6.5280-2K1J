@@ -111,6 +111,10 @@ a smoke test has too few inputs for a reliable tail-latency estimate.
 | `first_presentation_ms` | Session start to first presented frame; report startup separately. |
 | `decode_time_ms` | Time spent decoding each authoritative frame. |
 | `application_kbit_s` | Received FRAME messages, including their protocol headers, divided by session duration. Excludes TCP/IP, input, status, and feedback overhead. |
+| `wire_bytes_total`, `wire_bytes_confirmed`, `wire_bytes_preview` | Received FRAME bytes (with protocol headers), split into authoritative frames and speculative previews. |
+| `preview_frames_received`, `preview_bytes_mean`, `preview_bytes_p50` | Count and size of speculative FRAME messages, aliases included. |
+| `correct_frames_displayed`, `correct_frame_basis` | Frames the client displayed correctly. In a GUI run (`presented`): every confirmed frame shown, plus each speculative frame shown whose tick was later confirmed with the same input sequence. A headless run never displays previews, so it counts decoded confirmed frames (`decoded`). |
+| `bytes_per_correct_frame_displayed` | `wire_bytes_total / correct_frames_displayed`. All speculative bytes, including previews that were wrong or never shown, are charged to the frames that were displayed correctly. This is the bandwidth price of the latency that speculation saves. |
 
 All durations use the client's monotonic clock. No clock synchronization is
 needed for input-to-decode/presentation latency. GUI input timing begins when
@@ -127,6 +131,27 @@ gameplay. Do not claim automatic detection of visible gameplay response.
 The legacy console/HUD `input_to_frame_ms` remains a decode metric, not a display
 metric. Evaluation mode fixes its old attribution behavior: a later frame no
 longer counts all earlier pending inputs as answered.
+
+## Preview patch encoding
+
+By default a preview is one intra-coded rectangle that covers every pixel that
+differs from its parent frame. Two distant changes (Pac-Man and a ghost) make
+that rectangle span both. `--preview-delta` (server and `cloudpac.play`) sends
+only the 8x8 blocks that differ, coded as one small mosaic plus a list of block
+positions; it falls back to the rectangle when the rectangle is smaller. The
+client advertises `preview_delta_v1` in HELLO and the server enables the format
+only when both sides agree, so mixed versions keep working. Patches are
+self-describing, so cached and rebased patches need no extra bookkeeping. Each
+patch is applied to the parent the client holds: the confirmed frame, or the
+parent tree node when a path is applied one step at a time.
+
+The server's periodic log reports `preview_delta`, `preview_bytes_mean` and
+`preview_bytes_total` per interval. To compare the two encoders without a
+network, run the same input walk through both:
+
+```bash
+python -m tools.preview_bytes --source mgba --rom roms/pacman.gba --ticks 600 --stride 2 --depth 2
+```
 
 ## Logging and reproducibility
 

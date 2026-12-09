@@ -173,6 +173,7 @@ class StreamClient:
         self._writer.write(pack_hello(
             client="cloudpac-client", display_fps=self.display_fps, preview_v1=True,
             preview_alias_v1=True, preview_path_v1=True, preview_rebase_v1=True,
+            preview_delta_v1=True,
             timed_input_v1=True, evaluation=bool(self._evaluation_path),
         ))
         try:

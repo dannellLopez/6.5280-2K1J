@@ -92,6 +92,7 @@ class StreamServer:
         keyframe_interval: int = _KEYFRAME_INTERVAL,
         preview_tree_depth: int = 2,
         preview_tree_nodes: int | None = None,
+        preview_delta: bool = False,
     ) -> None:
         self.source_factory = source_factory
         self.host, self.port = host, port
@@ -122,6 +123,7 @@ class StreamServer:
         self.keyframe_interval = int(keyframe_interval)
         self.preview_tree_depth = int(preview_tree_depth)
         self.preview_tree_nodes = preview_tree_nodes
+        self.preview_delta = bool(preview_delta)
         self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
 
@@ -183,6 +185,8 @@ class StreamServer:
                 branches and hello.get("preview_path_v1") is True
             ) else 1
             share = self.share_previews and hello.get("preview_alias_v1") is True
+            # Block patches are self-describing; negotiate so old clients never see them.
+            delta = bool(branches) and self.preview_delta and hello.get("preview_delta_v1") is True
             rebase = path_depth > 1 and hello.get("preview_rebase_v1") is True
             writer.write(
                 pack_hello(
@@ -190,7 +194,7 @@ class StreamServer:
                     fps=fps, input_fps=fps / stride, display_fps=fps / stride, frame_stride=stride,
                     codec=CODEC_ID, controls=catalog.to_json(),
                     preview_buttons=branches, preview_alias_v1=share,
-                    preview_rebase_v1=rebase,
+                    preview_rebase_v1=rebase, preview_delta_v1=delta,
                     preview_path_depth=path_depth, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, input_tick=True, timed_input_v1=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
@@ -200,7 +204,8 @@ class StreamServer:
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
             await self._session(reader, writer, source, stride=stride, branches=branches, share=share,
-                                path_depth=path_depth, rebase=rebase, evaluation=bool(hello.get('evaluation')))
+                                path_depth=path_depth, rebase=rebase, delta=delta,
+                                evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -212,7 +217,7 @@ class StreamServer:
                 await writer.wait_closed()
 
     async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False,
-                       path_depth=1, rebase=False, evaluation=False) -> None:
+                       path_depth=1, rebase=False, delta=False, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         def input_status(seq, status, tick):
@@ -296,6 +301,7 @@ class StreamServer:
         preview_branch_ms: list[float] = []
         preview_attempted: list[int] = []
         preview_sent: list[int] = []
+        preview_bytes: list[int] = []
         preview_stops: dict[str, int] = {}
         tree_hits = 0
         tree_misses = 0
@@ -337,6 +343,7 @@ class StreamServer:
                     sent, stop = await self._send_tree_previews(
                         working, writer, netmon, base, quality, cutoff,
                         share=share, remaining=remaining, order=order, path_depth=path_depth,
+                        delta=delta, sizes=preview_bytes,
                         active=lambda: tree is working and tree.root is working_root and not reader_task.done(),
                     )
                     preview_sent.append(sent)
@@ -492,7 +499,8 @@ class StreamServer:
                         "base_work_ms_p50=%s tick_work_ms_p50=%s preview_ms_p50=%s "
                         "preview_branch_ms_p50=%s preview_attempted=%d preview_sent=%d "
                         "tree_hits=%d tree_misses=%d tree_nodes=%s tree_depth1=%s "
-                        "tick_overruns=%d preview_stops=%s bytes_p50=%s",
+                        "tick_overruns=%d preview_stops=%s bytes_p50=%s "
+                        "preview_delta=%s preview_bytes_mean=%s preview_bytes_total=%d",
                         netmon.frames_sent_total,
                         sch["skipped"],
                         source.tick,
@@ -516,6 +524,9 @@ class StreamServer:
                         tick_overruns,
                         preview_stops,
                         _p50(frame_bytes),
+                        delta,
+                        round(sum(preview_bytes) / len(preview_bytes)) if preview_bytes else None,
+                        sum(preview_bytes),
                     )
                     tree_hits = 0
                     tree_misses = 0
@@ -528,6 +539,7 @@ class StreamServer:
                     preview_branch_ms.clear()
                     preview_attempted.clear()
                     preview_sent.clear()
+                    preview_bytes.clear()
                     preview_stops.clear()
                     tick_overruns = 0
                     frame_bytes.clear()
@@ -556,7 +568,7 @@ class StreamServer:
     @staticmethod
     async def _send_tree_previews(
         tree, writer, netmon, base, quality, cutoff, *, share=False, remaining=None,
-        order=None, path_depth=1, active=lambda: True,
+        order=None, path_depth=1, active=lambda: True, delta=False, sizes=None,
     ):
         """Send available patches breadth-first and stop when the base changes."""
         stop = "all_branches"
@@ -600,7 +612,8 @@ class StreamServer:
                 image = bytes([alias])
                 flags |= FLAG_PREVIEW_ALIAS
             else:
-                image = encode_patch(parent.rgb, child.rgb, quality)
+                image = (encode_patch(parent.rgb, child.rgb, quality, blocks=True) if delta
+                         else encode_patch(parent.rgb, child.rgb, quality))
             if len(path) > 1:
                 flags |= FLAG_PREVIEW_PATH
                 image = pack_preview_path(path, image)
@@ -618,6 +631,8 @@ class StreamServer:
                     continue
                 remaining -= len(frame)
             writer.write(frame)
+            if sizes is not None:
+                sizes.append(len(frame))
             child.preview_sent = True
             sent += 1
             if share and alias is None and image and key is not None:
@@ -654,6 +669,8 @@ def main() -> None:
     p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255", default=0,
                    help="maximum next-display input alternatives per confirmed frame (default 0)")
     p.add_argument("--share-previews", action="store_true", help="reuse identical nonempty sibling patches")
+    p.add_argument("--preview-delta", action="store_true",
+                   help="send previews as only the 8x8 blocks that differ from the parent frame")
     p.add_argument("--stream-budget-kbps", type=int, default=0,
                    help="per-tick stream budget for admitting previews; confirmed frames always go first")
     p.add_argument(
@@ -726,6 +743,7 @@ def main() -> None:
         keyframe_interval=args.keyframe_interval,
         preview_tree_depth=args.preview_tree_depth,
         preview_tree_nodes=args.preview_tree_nodes,
+        preview_delta=args.preview_delta,
     )
 
     async def run() -> None:

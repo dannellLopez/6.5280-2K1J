@@ -25,6 +25,39 @@ def distribution(values):
             "p99": percentile(.99), "max": values[-1]}
 
 
+def correct_frame_bytes(events, wire, gui, decoded, presented):
+    """Bandwidth spent per frame the client displayed correctly.
+
+    Numerator: every FRAME byte the client received, confirmed frames and
+    speculative previews alike, so wasted speculation is charged to the frames
+    that were useful. Denominator, in a GUI run: presented frames that were
+    correct. A confirmed frame is always correct. A speculative frame is correct
+    when the server later confirmed the same tick with the same input sequence,
+    meaning the input it assumed is the one the server applied. Headless runs
+    never display previews, so the denominator is the decoded confirmed frames.
+    """
+    confirmed = {(e.get('tick'), e.get('input_seq')) for e in decoded}
+    if gui:
+        correct = sum(not e.get('speculative') or (e.get('tick'), e.get('input_seq')) in confirmed
+                      for e in presented)
+        basis = 'presented'
+    else:
+        correct, basis = len(decoded), 'decoded'
+    total = sum(e.get('bytes', 0) for e in wire)
+    previews = [e.get('bytes', 0) for e in wire if e.get('speculative')]
+    return {
+        'wire_bytes_total': total,
+        'wire_bytes_confirmed': total - sum(previews),
+        'wire_bytes_preview': sum(previews),
+        'preview_frames_received': len(previews),
+        'preview_bytes_mean': sum(previews) / len(previews) if previews else None,
+        'preview_bytes_p50': distribution(previews)['p50'] if previews else None,
+        'correct_frames_displayed': correct,
+        'correct_frame_basis': basis,
+        'bytes_per_correct_frame_displayed': total / correct if correct else None,
+    }
+
+
 def summarize(events):
     inputs, received, presented = {}, [], []
     input_ticks = []
@@ -108,6 +141,7 @@ def summarize(events):
         row['preview_presentation_ahead_of_confirmed_ms'] = (
             item['presented'] - item['preview_presented']
             if 'presented' in item and 'preview_presented' in item else None)
+    bytes_per_correct = correct_frame_bytes(events, wire, gui, received, presented)
     return {
         'schema': 1, 'metadata': start['metadata'], 'duration_s': duration,
         'measurement': 'software_input_to_presentation' if start['metadata']['mode'] == 'gui' else 'input_to_decode_only',
@@ -138,6 +172,7 @@ def summarize(events):
         'decoded_fps': len(received) / duration if duration else 0,
         'presented_fps': (len(presented) / duration if duration else 0) if gui else None,
         'application_kbit_s': sum(e['bytes'] for e in wire) * 8 / 1000 / duration if duration else 0,
+        **bytes_per_correct,
         'presentation_interval_ms': distribution(intervals),
         'decode_time_ms': distribution([e['decode_ms'] for e in received]),
         'stall_threshold_ms': threshold,
