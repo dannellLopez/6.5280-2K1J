@@ -487,7 +487,8 @@ class StreamClient:
         if self._confirmed is not None:
             stride = self.params["frame_stride"]
             confirmed_tick = self._confirmed[0].tick
-            if self._last_target <= confirmed_tick:
+            max_target = confirmed_tick + stride * (self.playout_lead + 1)
+            if self._last_target <= confirmed_tick or self._last_target > max_target:
                 target = confirmed_tick + stride * self.playout_lead
             else:
                 target = self._last_target + stride
