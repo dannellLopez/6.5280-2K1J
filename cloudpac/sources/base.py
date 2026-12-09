@@ -51,6 +51,15 @@ class FrameSource(ABC):
     def close(self) -> None:
         """Release external resources (emulator process, etc.)."""
 
+    def legal_buttons(self) -> frozenset[int] | None:
+        """Button ids that would currently move the player's avatar, or None.
+
+        Optional. A source that can cheaply see its maze or collision state
+        returns the ids whose direction is not blocked; the Pac-Man-aware input
+        predictor uses it to drop wall moves. None means "unknown".
+        """
+        return None
+
     def fork_for_speculation(self) -> FrameSource | None:
         """Optionally create an independent emulator that accepts our snapshots."""
         return None

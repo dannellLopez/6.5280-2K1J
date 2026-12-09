@@ -121,6 +121,8 @@ def main() -> None:
     p.add_argument("--source", choices=["stub", "mame", "mgba"], default=None)
     p.add_argument("--rom", help="GBA ROM path for --source mgba")
     p.add_argument("--share-previews", action="store_true")
+    p.add_argument("--predictor", choices=["markov", "pacman"], default=None,
+                   help="pass through to the server input predictor")
     p.add_argument("--stream-budget-kbps", type=int)
     p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255")
     p.add_argument("--preview-order", choices=["probability", "roundrobin"], default=None,
@@ -180,6 +182,8 @@ def main() -> None:
         server_args += ["--fps", str(args.fps)]
     if args.share_previews:
         server_args.append("--share-previews")
+    if args.predictor is not None:
+        server_args += ["--predictor", args.predictor]
     if args.stream_budget_kbps is not None:
         server_args += ["--stream-budget-kbps", str(args.stream_budget_kbps)]
     if args.speculative_branches is not None:
