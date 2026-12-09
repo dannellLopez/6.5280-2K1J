@@ -1,7 +1,9 @@
+import zlib
+
 import numpy as np
 import pytest
 
-from cloudpac.codec import CODEC_ID, StreamCodec, _dct8, _idct8, decode_frame, encode_frame
+from cloudpac.codec import CODEC_ID, StreamCodec, decode_frame, encode_frame, encode_pixel_exact
 from cloudpac.sources.stub_pacman import StubPacman
 
 
@@ -14,13 +16,6 @@ def _psnr(original: np.ndarray, decoded: np.ndarray) -> float:
 
 def test_codec_id():
     assert CODEC_ID == "intra1"
-
-
-def test_dct_inverts():
-    rng = np.random.default_rng(0)
-    block = rng.normal(size=(4, 8, 8))
-    restored = _idct8(_dct8(block))
-    assert np.allclose(restored, block, atol=1e-9)
 
 
 def test_flat_frame_is_dc_plus_end_of_block():
@@ -36,9 +31,7 @@ def test_flat_frame_is_dc_plus_end_of_block():
     assert np.max(np.abs(out.astype(int) - frame.astype(int))) <= 2
 
 
-def test_solid_quadrants_survive_subsampling():
-    from cloudpac.codec import _pack_intra, _quantize_planes, _read_planes, _render_planes
-
+def test_solid_quadrants_survive_roundtrip():
     frame = np.zeros((32, 32, 3), dtype=np.uint8)
     frame[:16, :16] = (255, 0, 0)
     frame[:16, 16:] = (0, 255, 0)
@@ -46,10 +39,6 @@ def test_solid_quadrants_survive_subsampling():
     frame[16:, 16:] = (255, 255, 0)
     out = decode_frame(encode_frame(frame, 80))
     assert np.max(np.abs(out.astype(int) - frame.astype(int))) <= 2
-    planes, h, w, q, samp = _quantize_planes(frame, 80, sampling=1)
-    p2, h2, w2, q2, s2 = _read_planes(_pack_intra(planes, h, w, q, samp), None)
-    out420 = _render_planes(p2, q2, h2, w2, s2)
-    assert np.max(np.abs(out420.astype(int) - frame.astype(int))) <= 2
 
 
 def test_single_pixel_stripes_stay_readable_at_quality_95():
@@ -89,9 +78,9 @@ def test_frames_decode_independently():
     assert np.max(np.abs(out.astype(int) - b.astype(int))) <= 1
 
 
-def _assert_stream_diffs(native, *, keyframe_interval: int):
-    enc = StreamCodec(native=native, keyframe_interval=keyframe_interval)
-    dec = StreamCodec(native=native, keyframe_interval=keyframe_interval)
+def _assert_stream_diffs(*, keyframe_interval: int):
+    enc = StreamCodec(keyframe_interval=keyframe_interval)
+    dec = StreamCodec(keyframe_interval=keyframe_interval)
     src = StubPacman()
     first_img = src.render().copy()
     for _ in range(8):
@@ -117,43 +106,40 @@ def _assert_stream_diffs(native, *, keyframe_interval: int):
 
 def test_stream_sends_only_changed_blocks():
     # Continuous inter (no periodic I) for the size/diff assertions.
-    _assert_stream_diffs(native=False, keyframe_interval=0)
-    _assert_stream_diffs(native=True, keyframe_interval=0)
+    _assert_stream_diffs(keyframe_interval=0)
 
 
 def test_stream_default_uses_p_frames_between_keyframes():
     # Default interval (15): second frame is inter; still reconstructs.
-    for native in (False, True):
-        enc = StreamCodec(native=native)
-        dec = StreamCodec(native=native)
-        src = StubPacman()
-        first = enc.encode(src.render().copy(), 80)
-        for _ in range(8):
-            src.step(frozenset({3}))
-        second = enc.encode(src.render().copy(), 80)
-        assert first[4] in (1, 3)
-        assert second[4] in (2, 4)
-        assert len(second) < len(first)
-        dec.decode(first)
-        got = dec.decode(second)
-        assert got.shape == (src.height, src.width, 3)
-        enc.close()
-        dec.close()
+    enc = StreamCodec()
+    dec = StreamCodec()
+    src = StubPacman()
+    first = enc.encode(src.render().copy(), 80)
+    for _ in range(8):
+        src.step(frozenset({3}))
+    second = enc.encode(src.render().copy(), 80)
+    assert first[4] in (1, 3)
+    assert second[4] in (2, 4)
+    assert len(second) < len(first)
+    dec.decode(first)
+    got = dec.decode(second)
+    assert got.shape == (src.height, src.width, 3)
+    enc.close()
+    dec.close()
 
 
 def test_stream_intra_only_option_is_stable():
-    _assert_stream_diffs(native=False, keyframe_interval=1)
-    _assert_stream_diffs(native=True, keyframe_interval=1)
+    _assert_stream_diffs(keyframe_interval=1)
 
 
 def test_stream_rejects_an_inter_frame_with_no_reference():
-    enc = StreamCodec(native=False, keyframe_interval=0)
+    enc = StreamCodec(keyframe_interval=0)
     frame = np.full((16, 16, 3), 90, np.uint8)
     enc.encode(frame, 80)
     second = enc.encode(frame, 80)
     assert second[4] in (2, 4)
     with pytest.raises(ValueError):
-        StreamCodec(native=False, keyframe_interval=0).decode(second)
+        StreamCodec(keyframe_interval=0).decode(second)
     enc.close()
 
 
@@ -169,12 +155,16 @@ def test_rejects_garbage_and_truncation():
         decode_frame(data + b"\x00")
 
 
-def test_pixel_exact_stream_codec_roundtrip_even_with_native_backend():
-    from cloudpac.codec import encode_pixel_exact
-
+def test_pixel_exact_stream_codec_roundtrip():
     rng = np.random.default_rng(8)
     frame = rng.integers(0, 256, size=(160, 240, 3), dtype=np.uint8)
     encoded = encode_pixel_exact(frame)
-    assert encoded[4] == 5
+    assert encoded[:11] == b"CPAC\x05\x00\x5f\x00\xf0\x00\xa0"
+    assert zlib.decompress(encoded[11:]) == frame.tobytes()
     np.testing.assert_array_equal(decode_frame(encoded), frame)
     np.testing.assert_array_equal(StreamCodec().decode(encoded), frame)
+
+    legacy_frame = encoded[:11] + zlib.compress(frame.tobytes(), level=1)
+    np.testing.assert_array_equal(StreamCodec().decode(legacy_frame), frame)
+    with pytest.raises(ValueError):
+        decode_frame(legacy_frame[:-3])

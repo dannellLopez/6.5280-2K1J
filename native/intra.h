@@ -26,6 +26,7 @@ extern "C" {
 typedef struct intra_stream intra_stream;
 
 INTRA_API int intra_encode(const uint8_t* rgb, int width, int height, int quality, uint8_t* out, int out_cap);
+INTRA_API int intra_encode_pixel_exact(const uint8_t* rgb, int width, int height, uint8_t* out, int out_cap);
 INTRA_API int intra_decode(const uint8_t* data, int data_len, uint8_t* rgb, int rgb_cap, int* width, int* height);
 INTRA_API const char* intra_isa(void);
 

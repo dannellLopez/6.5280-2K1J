@@ -10,11 +10,14 @@ An opt-in speculative renderer sends alternative next frames for local input pre
 
 ## Quick start
 
-Requires Python 3.10+.
+Requires Python 3.10+, a C++17 compiler, and zlib development headers
+(`zlib1g-dev` on Debian/Ubuntu). Build the C++ codec on each machine that runs
+the server or client.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # numpy, Pillow, pygame, pytest
+make codec
 ```
 
 **Server**

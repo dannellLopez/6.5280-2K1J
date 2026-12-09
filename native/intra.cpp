@@ -32,6 +32,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <zlib.h>
 
 namespace intra {
 
@@ -59,7 +60,7 @@ constexpr int kChromaQ[64] = {
     99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
 };
 
-// numpy.linalg.inv of the JFIF forward matrix used by codec.py.
+// Inverse of the JFIF RGB-to-YCbCr matrix.
 constexpr double kFromYcbcr[9] = {
     1.0, -1.2188941886925875e-06, 1.4019995886573404,
     1.0, -0.34413567816533663, -0.71413615558181243,
@@ -1340,14 +1341,40 @@ INTRA_EXPORT int intra_encode(const uint8_t* rgb, int width, int height, int qua
     }
 }
 
+INTRA_EXPORT int intra_encode_pixel_exact(const uint8_t* rgb, int width, int height, uint8_t* out, int out_cap) {
+    constexpr int header_size = 11;
+    if (!rgb || !out || width < 1 || width > 4096 || height < 1 || height > 4096 || out_cap <= header_size)
+        return -1;
+    const uint8_t header[] = {
+        'C', 'P', 'A', 'C', 5, intra::kSampling444, 95,
+        static_cast<uint8_t>(width >> 8), static_cast<uint8_t>(width & 255),
+        static_cast<uint8_t>(height >> 8), static_cast<uint8_t>(height & 255),
+    };
+    uLongf payload_size = out_cap - header_size;
+    if (compress2(out + header_size, &payload_size, rgb, width * height * 3, 1) != Z_OK)
+        return -1;
+    std::memcpy(out, header, header_size);
+    return header_size + static_cast<int>(payload_size);
+}
+
 INTRA_EXPORT int intra_decode(const uint8_t* data, int data_len, uint8_t* rgb, int rgb_cap, int* width, int* height) {
     try {
         if (!data || data_len < 11 || !rgb || !width || !height) return -1;
         if (std::memcmp(data, "CPAC", 4) != 0) return -1;
         int w = (data[7] << 8) | data[8];
         int h = (data[9] << 8) | data[10];
-        if (w < 1 || h < 1) return -1;
+        if (w < 1 || w > 4096 || h < 1 || h > 4096) return -1;
         if (rgb_cap < w * h * 3) return -1;
+        if (data[4] == 5) {
+            if (data[5] != intra::kSampling444 || data[6] != 95) return -1;
+            const int expected = w * h * 3;
+            uLongf decoded_size = expected;
+            if (uncompress(rgb, &decoded_size, data + 11, data_len - 11) != Z_OK || decoded_size != expected)
+                return -1;
+            *width = w;
+            *height = h;
+            return expected;
+        }
         intra::native_prepare(data[6], data[5]);
         std::vector<uint8_t> decoded;
         intra::decode_f32(*intra::native_codec().enc, data, data_len, decoded);
@@ -1472,6 +1499,7 @@ INTRA_EXPORT int intra_stream_encode(intra_stream* handle, const uint8_t* rgb, i
 INTRA_EXPORT int intra_stream_decode(intra_stream* handle, const uint8_t* data, int data_len, uint8_t* rgb, int rgb_cap, int* width, int* height) {
     try {
         if (!handle || !data || data_len < 11 || !rgb || !width || !height) return -1;
+        if (data[4] == 5) return intra_decode(data, data_len, rgb, rgb_cap, width, height);
         if (std::memcmp(data, "CPAC", 4) != 0 || (data[5] != 0 && data[5] != 1)) return -1;
         int version = data[4];
         int w = (data[7] << 8) | data[8];
