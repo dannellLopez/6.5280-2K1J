@@ -83,7 +83,7 @@ class StreamServer:
         quality: int = 90,
         deadline_ms: int = 100,
         game_name: str = "pacman",
-        scheduler: str = "minimal",
+        scheduler: str = "adaptive",
         speculative_branches: int = 0,
         share_previews: bool = False,
         stream_budget_kbps: int = 0,
@@ -227,7 +227,7 @@ class StreamServer:
             base_deadline_ms=self.deadline_ms,
             max_branches=len(branches),
             max_depth=path_depth,
-            enabled=self.scheduler_mode == "minimal",
+            enabled=self.scheduler_mode in ("adaptive", "minimal"),
         )
 
         pending_inputs: dict[int, tuple] = {}
@@ -691,9 +691,9 @@ def main() -> None:
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
     p.add_argument(
         "--scheduler",
-        choices=["off", "minimal"],
-        default="minimal",
-        help="frame scheduler: off=fixed quality/deadline+queue drop; minimal=netmon-aware quality/deadline/skip",
+        choices=["off", "adaptive", "minimal"],
+        default="adaptive",
+        help="frame scheduler: off=fixed quality/deadline+queue drop; adaptive (alias: minimal)=netmon-aware quality/deadline/skip + dynamic speculation depth/branches",
     )
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
