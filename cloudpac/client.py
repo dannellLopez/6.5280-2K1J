@@ -52,7 +52,7 @@ from .protocol import (
 )
 from .hud import Telemetry, draw_hud
 from .replay import load_trace, save_trace
-from .ui import ControlState, key_index, layout_window
+from .ui import ControlState, key_index, layout_window, with_wasd_aliases
 
 _BG = (14, 14, 18)
 _SCREEN = (0, 0, 0)
@@ -703,16 +703,17 @@ def run_gui(args: argparse.Namespace) -> dict:
     hint_font = pygame.font.SysFont("segoeui", max(13, int(btn_h * 0.2)))
     # Fixed monospace HUD font — independent of button chrome sizing.
     hud_font = pygame.font.SysFont("menlo,consolas,courier", 14)
-    text_widths = [font.size(button.label)[0] for button in client.controls.buttons]
+    controls = with_wasd_aliases(client.controls)
+    text_widths = [font.size(button.label)[0] for button in controls.buttons]
     layout = layout_window(
-        client.controls.buttons, text_widths, src_w, src_h,
+        controls.buttons, text_widths, src_w, src_h,
         max_w=screen_w, max_h=screen_h, btn_h=btn_h, status_h=small.get_height() + 10,
     )
     placed = layout.buttons
     pygame.display.set_caption(f"cloudpac — {client.params.get('game', args.host)}")
     clock = pygame.time.Clock()
-    state = ControlState(client.controls)
-    keys = key_index(client.controls)
+    state = ControlState(controls)
+    keys = key_index(controls)
     grabbed: int | None = None
     drawn_header = None
     frame_surf = None

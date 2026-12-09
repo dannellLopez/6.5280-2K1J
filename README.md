@@ -131,9 +131,10 @@ python -m cloudpac.client --host SERVER_IP --port 5280 --windowed
 Replace `SERVER_IP` with the server's address (`127.0.0.1` if running on the
 same computer). Allow TCP port 5280 in the server's firewall.
 
-Controls follow [mGBA defaults](https://github.com/mgba-emu/mgba#controls):
-arrows = directions, X/Z = A/B, A/S = L/R, Enter = Start,
-Backspace = Select. Esc quits; backtick toggles network metrics.
+Directions are the arrow keys and WASD. The other keys follow
+[mGBA defaults](https://github.com/mgba-emu/mgba#controls): X/Z = A/B,
+Enter = Start, Backspace = Select. L and R stay on the on-screen buttons.
+Esc quits; backtick toggles network metrics.
 
 Keep the ROM on the server. Audio streaming is out of scope.
 

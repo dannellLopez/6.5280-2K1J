@@ -168,6 +168,34 @@ def chrome_height(placed: list[PlacedButton], *, origin_y: int, pad: int = 10, s
     return (bottom - origin_y) + pad + status_h + pad
 
 
+_WASD_FOR_ARROW = {"up": "w", "down": "s", "left": "a", "right": "d"}
+
+
+def with_wasd_aliases(controls: Controls) -> Controls:
+    """Bind W A S D to the same buttons as the arrow keys.
+
+    Letters already used by another button move to the direction. A catalog
+    with no arrow keys is left unchanged.
+    """
+    arrow_button = {
+        key: button.id
+        for button in controls.buttons
+        for key in button.keys
+        if key in _WASD_FOR_ARROW
+    }
+    if not arrow_button:
+        return controls
+    letters = {letter for arrow, letter in _WASD_FOR_ARROW.items() if arrow in arrow_button}
+    buttons: list[Button] = []
+    for button in controls.buttons:
+        keys = [key for key in button.keys if key not in letters]
+        for arrow, letter in _WASD_FOR_ARROW.items():
+            if arrow_button.get(arrow) == button.id and letter not in keys:
+                keys.append(letter)
+        buttons.append(Button(button.id, button.label, tuple(keys)))
+    return Controls(controls.mode, tuple(buttons))
+
+
 def key_index(controls: Controls) -> dict[str, int]:
     """Map a key name to a button id. The first button to claim a key keeps it."""
     index: dict[str, int] = {}

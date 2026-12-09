@@ -1,6 +1,13 @@
 from cloudpac.controls import HOLD_MANY, SELECT_ONE, Button, Controls
 from cloudpac.sources.stub_pacman import PACMAN_CONTROLS
-from cloudpac.ui import ControlState, chrome_height, key_index, layout_buttons, layout_window
+from cloudpac.ui import (
+    ControlState,
+    chrome_height,
+    key_index,
+    layout_buttons,
+    layout_window,
+    with_wasd_aliases,
+)
 
 
 def _buttons(*ids: int) -> tuple[Button, ...]:
@@ -97,3 +104,13 @@ def test_mgba_default_keys_do_not_conflict_with_movement():
     assert keys['return'] == int(Buttons.START)
     assert keys['backspace'] == int(Buttons.SELECT)
     assert not {'w', 'd', 'q', 'e', 'space'} & keys.keys()
+
+    aliased = key_index(with_wasd_aliases(controls))
+    assert aliased['w'] == aliased['up'] == int(Buttons.UP)
+    assert aliased['a'] == aliased['left'] == int(Buttons.LEFT)
+    assert aliased['s'] == aliased['down'] == int(Buttons.DOWN)
+    assert aliased['d'] == aliased['right'] == int(Buttons.RIGHT)
+    assert aliased['x'] == int(Buttons.A)
+    assert aliased['z'] == int(Buttons.B)
+    assert 'a' not in {key for button in with_wasd_aliases(controls).buttons if button.label == 'L' for key in button.keys}
+    assert 's' not in {key for button in with_wasd_aliases(controls).buttons if button.label == 'R' for key in button.keys}
