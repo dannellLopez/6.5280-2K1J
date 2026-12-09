@@ -87,6 +87,8 @@ def summarize(events):
             'candidate_tick': item.get('preview_tick') if ready else window.get('candidate_tick') if window else None,
             'candidate_age_ms': item.get('preview_age_ms') if ready else window.get('candidate_age_ms') if window else None,
         })
+    stride = start['metadata'].get('server', {}).get('frame_stride', 1)
+    boundaries = [event for event in input_ticks if event['tick'] % stride == 0]
     preview_outcomes = {}
     for item in preview_inputs:
         preview_outcomes[item['outcome']] = preview_outcomes.get(item['outcome'], 0) + 1
@@ -115,6 +117,8 @@ def summarize(events):
         'inputs_applied_without_decode': sum(i['status'] == 'applied' and 'decoded' not in i for i in inputs.values()),
         'inputs_unconfirmed': sum(i['status'] == 'unconfirmed' and 'decoded' not in i for i in inputs.values()),
         'client_input_samples': len(inputs),
+        'display_opportunities': len(boundaries),
+        'display_opportunities_reusing_sample': sum(bool(e.get('reused')) for e in boundaries),
         'server_input_ticks': len(input_ticks),
         'server_input_ticks_reusing_sample': sum(bool(i.get('reused')) for i in input_ticks),
         'server_input_reuse_pct': (100.0 * sum(bool(i.get('reused')) for i in input_ticks) / len(input_ticks)
@@ -213,6 +217,7 @@ def main():
     run.add_argument('--replay', required=True)
     run.add_argument('--output', required=True, help='new directory for this experiment')
     run.add_argument('--label', default='unspecified')
+    run.add_argument('--display-fps', type=float)
     run.add_argument('--windowed', action='store_true', help='measure presentation; otherwise decode-only headless')
     args = parser.parse_args()
     if args.command == 'run':
@@ -225,6 +230,8 @@ def main():
                    '--duration', str(args.duration), '--replay', args.replay,
                    '--evaluation', str(output / f'run-{index:03}.jsonl'), '--run-label', args.label,
                    '--windowed' if args.windowed else '--headless']
+            if args.display_fps is not None:
+                cmd.extend(["--display-fps", str(args.display_fps)])
             subprocess.run(cmd, check=True)
         paths = sorted(output.glob('*.jsonl'))
         prefix = output / 'report'

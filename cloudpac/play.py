@@ -103,6 +103,7 @@ def run_pair(
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--headless", action="store_true", help="client prints stats instead of opening a window")
+    p.add_argument("--display-fps", type=float, help="video rate, e.g. 30 or 20 for GBA (default full rate)")
     p.add_argument("--windowed", action="store_true", help="open the client in a window instead of fullscreen")
     p.add_argument("--duration", type=float, default=None, help="stop the client after this many seconds")
     p.add_argument("--scale", type=int, default=None, help="window zoom factor")
@@ -142,6 +143,8 @@ def main() -> None:
     args = p.parse_args()
 
     client_args: list[str] = ["--run-label", args.run_label]
+    if args.display_fps is not None:
+        client_args += ["--display-fps", str(args.display_fps)]
     if args.evaluation:
         client_args += ["--evaluation", args.evaluation]
     if args.headless:

@@ -46,6 +46,7 @@ class PredictionTree:
         self,
         *,
         branches: Sequence[Sequence[int]],
+        stride: int = 1,
         max_depth: int = 2,
         max_nodes: int = 32,
     ) -> None:
@@ -55,6 +56,8 @@ class PredictionTree:
             raise ValueError("max_nodes must be >= 1")
         self.branches = [tuple(int(b) for b in edge) for edge in branches]
         self._branch_id = {edge_key(edge): i + 1 for i, edge in enumerate(self.branches)}
+        self.stride = stride
+        self.root_held = frozenset()
         self.max_depth = int(max_depth)
         self.max_nodes = int(max_nodes)
         self.root: TreeNode | None = None
@@ -103,7 +106,9 @@ class PredictionTree:
             self.nodes = self._count(child)
             return child.rgb, True
 
-        source.restore(self.root.snapshot)
+        # The server already ran the intervening ticks with the previous hold.
+        if self.stride == 1:
+            source.restore(self.root.snapshot)
         source.step(buttons)
         rgb = source.render()
         self.reset(source.snapshot(), rgb, source.tick)
@@ -205,7 +210,18 @@ class PredictionTree:
 
                 result["attempted"] += len(missing)
                 branch_started = time.perf_counter()
-                parallel = source.expand_edges_parallel(parent.snapshot, missing)
+                # All siblings share the same k-1 ticks before the input boundary.
+                prefix = parent.snapshot
+                if self.stride > 1:
+                    source.restore(prefix)
+                    held = self.root_held if parent is self.root else parent.edge
+                    for _ in range(self.stride - 1):
+                        if timed_out():
+                            result["stop_reason"] = "compute_budget"
+                            return self._finish(source, result, started)
+                        source.step(held)
+                    prefix = source.snapshot()
+                parallel = source.expand_edges_parallel(prefix, missing)
                 if isinstance(parallel, list):
                     wall_ms = (time.perf_counter() - branch_started) * 1000.0
                     per = wall_ms / max(1, len(parallel))
@@ -234,7 +250,7 @@ class PredictionTree:
                             result["stop_reason"] = "max_new"
                             return self._finish(source, result, started)
                         one_started = time.perf_counter()
-                        source.restore(parent.snapshot)
+                        source.restore(prefix)
                         source.step(edge)
                         rgb = source.render()
                         snap = source.snapshot()

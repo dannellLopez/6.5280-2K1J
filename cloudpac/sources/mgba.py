@@ -25,6 +25,8 @@ def _button_mask(held: Collection[int]) -> int:
 
 class MgbaFrameSource(FrameSource):
     width, height = 240, 160
+    # GBA ARM7TDMI cycles per second / cycles per video frame.
+    native_fps = 16_777_216 / 280_896
     # True: zlib RGB (cheap, steady cadence on small VMs). False: DCT I/P.
     # Live play prefers stable frame timing over DCT compression gains.
     _pixel_exact_video = True
@@ -88,6 +90,8 @@ class MgbaFrameSource(FrameSource):
         if state._game is self._game:
             self._state = state
             return
+        if state._game not in self._pool:
+            raise ValueError("Snapshot belongs to another frame source")
         # Parallel tree workers produce States on pool emulators. Re-wrap the
         # snapshot/frame onto the primary emulator without an extra worker step.
         self._state = self._game._state(

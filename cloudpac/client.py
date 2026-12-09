@@ -102,8 +102,9 @@ class StreamClient:
     """Network side of the client. All coroutines run on one asyncio loop;
     `send_buttons_threadsafe` may be called from any thread (e.g. a GUI thread)."""
 
-    def __init__(self, host: str, port: int = DEFAULT_PORT, *, evaluation=None, run_label="unspecified", mode="headless", workload=None) -> None:
+    def __init__(self, host: str, port: int = DEFAULT_PORT, *, display_fps=None, evaluation=None, run_label="unspecified", mode="headless", workload=None) -> None:
         self.host, self.port = host, port
+        self.display_fps = display_fps
         self.evaluation = None
         self._evaluation_path = evaluation
         self._evaluation_metadata = {"label": run_label, "mode": mode, "host": host,
@@ -147,7 +148,7 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client", preview_v1=True, preview_alias_v1=True, evaluation=bool(self._evaluation_path)))
+        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, evaluation=bool(self._evaluation_path)))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -160,6 +161,10 @@ class StreamClient:
         if msg_type != MSG_HELLO:
             raise ConnectionError("server did not send HELLO")
         self.params = unpack_hello(payload)
+        if "error" in self.params:
+            raise ConnectionError(self.params["error"])
+        if self.display_fps is not None and "frame_stride" not in self.params:
+            raise ConnectionError("server does not support --display-fps")
         if self.params.get("proto") != PROTO_VERSION:
             raise ConnectionError(f"protocol mismatch: server={self.params.get('proto')} client={PROTO_VERSION}")
         if self.params.get("codec") != CODEC_ID:
@@ -216,7 +221,7 @@ class StreamClient:
             self.stats.previews_received += 1
             valid_branch = 1 <= header.branch_id <= len(self._branches)
             matches_base = bool(self._confirmed and header.base_tick == self._confirmed[0].tick
-                                and header.tick == header.base_tick + 1
+                                and header.tick == header.base_tick + self.params.get("frame_stride", 1)
                                 and header.input_seq == self._confirmed[0].input_seq)
             if not valid_branch or not matches_base:
                 if self.evaluation:
@@ -428,7 +433,7 @@ class StreamClient:
 
 async def _drive_inputs(client: StreamClient, args: argparse.Namespace) -> None:
     start = time.monotonic()
-    fps = max(1, int(client.params.get("fps", 60)))
+    fps = max(1, float(client.params.get("input_fps", client.params.get("fps", 60))))
     dt = 1.0 / fps
     trace = load_trace(args.replay) if args.replay else []
     trace_index = 0
@@ -473,7 +478,8 @@ def _make_client(args, mode):
         import hashlib
         from pathlib import Path
         workload["trace_sha256"] = hashlib.sha256(Path(args.replay).read_bytes()).hexdigest()
-    return StreamClient(args.host, args.port, evaluation=getattr(args, 'evaluation', None),
+    return StreamClient(args.host, args.port, display_fps=getattr(args, "display_fps", None),
+                        evaluation=getattr(args, 'evaluation', None),
                         run_label=getattr(args, 'run_label', 'unspecified'), mode=mode, workload=workload)
 
 
@@ -583,10 +589,8 @@ def run_gui(args: argparse.Namespace) -> dict:
     drawn_header = None
     frame_surf = None
     sample_inputs = not (args.replay or args.random_inputs)
-    input_dt = 1.0 / max(1, int(client.params.get("fps", 60)))
+    input_dt = 1.0 / max(1, float(client.params.get("input_fps", client.params.get("fps", 60))))
     next_input_sample = time.monotonic()
-    pending_pressed_edges: set[int] = set()
-    pending_released_edges: set[int] = set()
     profile_display = args.profile_display
     profile_last_report = time.monotonic()
     profile_samples = {name: [] for name in (
@@ -597,6 +601,13 @@ def run_gui(args: argparse.Namespace) -> dict:
     end_reason = "disconnected"
     try:
         while running and client.closed is not None and not client.closed.is_set():
+            # Poll once per display interval on an absolute schedule to avoid drift.
+            delay = next_input_sample - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            next_input_sample += input_dt
+            if next_input_sample < time.monotonic() - input_dt:
+                next_input_sample = time.monotonic() + input_dt
             loop_started = time.perf_counter() if profile_display else 0.0
             if deadline is not None and time.monotonic() >= deadline:
                 end_reason = "duration"
@@ -641,19 +652,9 @@ def run_gui(args: argparse.Namespace) -> dict:
                             _emit(client, tuple(sorted(state.held)), *state.take_edges())
 
             if sample_inputs:
-                pressed, released = state.take_edges()
-                pending_pressed_edges.update(pressed)
-                pending_released_edges.update(released)
-                sample_now = time.monotonic()
-                if sample_now >= next_input_sample:
-                    _emit(client, tuple(sorted(state.held)),
-                          pending_pressed_edges, pending_released_edges)
-                    pending_pressed_edges.clear()
-                    pending_released_edges.clear()
-                    next_input_sample += input_dt
-                    if next_input_sample < sample_now - input_dt:
-                        next_input_sample = sample_now + input_dt
+                _emit(client, tuple(sorted(state.held)), *state.take_edges())
 
+            latest = client.latest
             if profile_display:
                 profile_samples["event_poll_ms"].append((time.perf_counter() - event_started) * 1000.0)
             draw_started = time.perf_counter() if profile_display else 0.0
@@ -662,7 +663,6 @@ def run_gui(args: argparse.Namespace) -> dict:
                 screen, _BEZEL, (layout.bezel_x, layout.bezel_y, layout.bezel_w, layout.bezel_h), border_radius=8
             )
             pygame.draw.rect(screen, _SCREEN, (layout.view_x, layout.view_y, layout.view_w, layout.view_h))
-            latest = client.latest
             if latest and latest[0] is not drawn_header:
                 frame_build_started = time.perf_counter() if profile_display else 0.0
                 drawn_header = latest[0]
@@ -731,7 +731,7 @@ def run_gui(args: argparse.Namespace) -> dict:
                     (time.perf_counter() - evaluation_started) * 1000.0
                 )
             tick_started = time.perf_counter() if profile_display else 0.0
-            clock.tick(60)
+            clock.tick()
             if profile_display:
                 profile_samples["tick_ms"].append((time.perf_counter() - tick_started) * 1000.0)
                 profile_samples["loop_ms"].append((time.perf_counter() - loop_started) * 1000.0)
@@ -774,6 +774,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1", help="server address (IP or hostname)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--display-fps", type=float, help="video rate, e.g. 30 or 20 for GBA (default full rate)")
     p.add_argument("--windowed", action="store_true",
                    help="use a normal window instead of fullscreen (avoids the MacBook notch)")
     p.add_argument("--scale", type=int, default=3, help="unused; the window fills the device")

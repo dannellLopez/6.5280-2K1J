@@ -4,19 +4,24 @@ Primary objective: reduce client input-to-presentation latency. Report latency,
 input coverage, smoothness, and bandwidth separately; do not combine them into
 an arbitrary QoE score. Audio is out of scope.
 
+The client selects the display and input rate with `--display-fps`. At nominal
+30 fps, expect one sample per two native GBA ticks. Intermediate ticks deliberately
+reuse held input. Compare reuse on display boundaries when measuring late samples.
+Session metadata records simulation, display and input rates and the tick stride.
+
 ## Record a session
 
 Start the server with the same ROM, frame rate, and quality for every comparison:
 
 ```bash
-python -m cloudpac.server --source mgba --rom roms/game.gba --fps 30 \
+python -m cloudpac.server --source mgba --rom roms/pacman.gba \
   --quality 80 --scheduler off
 ```
 
 On the client:
 
 ```bash
-python -m cloudpac.client --host SERVER_IP --windowed --duration 30 \
+python -m cloudpac.client --host SERVER_IP --windowed --display-fps 30 --duration 30 \
   --evaluation captures/baseline/run-001.jsonl --run-label baseline \
   --record captures/baseline/inputs.jsonl
 ```
@@ -27,12 +32,12 @@ reason; exclude disconnected, interrupted, or unexpectedly short runs from
 comparisons. `complete` means the log was closed normally, not that the workload
 completed successfully.
 
-For a single-command smoke test using the included test ROM:
+For a single-command smoke test using your Pac-Man ROM:
 
 ```bash
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30 \
-  --windowed --duration 10 --replay traces/gba-evaluation.jsonl \
-  --evaluation captures/smoke.jsonl --run-label fixture
+python -m cloudpac.play --source mgba --rom roms/pacman.gba --display-fps 30 \
+  --windowed --duration 10 \
+  --evaluation captures/smoke.jsonl --run-label pacman
 ```
 
 `traces/gba-evaluation.jsonl` uses GBA button IDs and includes presses, direction
@@ -48,7 +53,7 @@ Run five repetitions using a recorded trace:
 
 ```bash
 python -m cloudpac.evaluation run --host SERVER_IP --runs 5 --duration 30 \
-  --replay captures/baseline/inputs.jsonl --windowed \
+  --replay captures/baseline/inputs.jsonl --windowed --display-fps 30 \
   --output captures/baseline-repeats --label baseline
 ```
 

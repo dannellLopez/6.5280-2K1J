@@ -9,11 +9,12 @@ types, and bytes trailing a known payload, so fields can be appended later.
 
 Message types
     HELLO     json.
-              client -> server first: {"proto", "client"}
-              server -> client: {"proto", "game", "width", "height", "fps", "codec",
+              client -> server first: {"proto", "client", optional "display_fps"}
+              server -> client: {"proto", "game", "width", "height", "fps", "display_fps", "frame_stride", "codec",
                 "controls": {"mode": "select_one"|"hold_many",
                              "buttons": [{"id": int, "label": str, "keys": [str, ...]}]}
               }
+              fps is simulation Hz. input_fps and display_fps equal fps / frame_stride.
     INPUT     client -> server. Interactive clients send one full held-state
               sample per negotiated game frame. The server keeps the set with the
               highest seq and samples the latest state on each game tick.

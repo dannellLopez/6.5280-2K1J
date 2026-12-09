@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import math
 import json
 import socket
 import time
@@ -53,6 +54,18 @@ log = logging.getLogger("cloudpac.server")
 # If this many bytes are still queued to the client, skip sending the new frame
 # rather than letting latency build up.
 MAX_BACKLOG_BYTES = 256 * 1024
+
+
+def display_stride(fps, requested):
+    """Accept exact rates or their nominal equivalents (e.g. 30 for half GBA speed)."""
+    if requested is None:
+        return 1
+    if type(requested) in (float, int) and 0 < requested <= round(fps):
+        for rate in (round(fps), fps):
+            ratio = rate / requested
+            if math.isfinite(ratio) and math.isclose(ratio, round(ratio), abs_tol=1e-6):
+                return round(ratio)
+    raise ValueError(f"display FPS must equal {round(fps)}/k for a positive integer k")
 
 
 class StreamServer:
@@ -120,7 +133,7 @@ class StreamServer:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
         self.port = self._server.sockets[0].getsockname()[1]
         log.info(
-            "listening on %s:%d (game=%s, %d fps, scheduler=%s)",
+            "listening on %s:%d (game=%s, %.2f fps, scheduler=%s)",
             self.host,
             self.port,
             self.game_name,
@@ -151,6 +164,13 @@ class StreamServer:
                 log.warning("bad handshake from %s", peer)
                 return
             source = self.source_factory()
+            fps = getattr(source, "native_fps", self.fps)
+            try:
+                stride = display_stride(fps, hello.get("display_fps"))
+            except ValueError as exc:
+                writer.write(pack_hello(error=str(exc)))
+                await writer.drain()
+                return
             catalog = source.controls()
             branches = []
             if hello.get("preview_v1") is True and self.speculative_branches:
@@ -167,7 +187,8 @@ class StreamServer:
             writer.write(
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
-                    fps=self.fps, codec=CODEC_ID, controls=catalog.to_json(),
+                    fps=fps, input_fps=fps / stride, display_fps=fps / stride, frame_stride=stride,
+                    codec=CODEC_ID, controls=catalog.to_json(),
                     preview_buttons=branches, preview_alias_v1=share, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, input_tick=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
@@ -176,7 +197,7 @@ class StreamServer:
                 )  # fmt: skip
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
-            await self._session(reader, writer, source, branches=branches, share=share, evaluation=bool(hello.get('evaluation')))
+            await self._session(reader, writer, source, stride=stride, branches=branches, share=share, evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -187,7 +208,7 @@ class StreamServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _session(self, reader, writer, source: FrameSource, *, branches=(), share=False, evaluation=False) -> None:
+    async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         state = {
@@ -240,12 +261,14 @@ class StreamServer:
         tree = (
             PredictionTree(
                 branches=branches,
+                stride=stride,
                 max_depth=self.preview_tree_depth,
                 max_nodes=self.preview_tree_nodes,
             )
             if branches else None
         )
-        dt = 1.0 / self.fps
+        dt = 1.0 / getattr(source, "native_fps", self.fps)
+        display_dt = stride * dt
         next_t = time.monotonic()
         last_report = time.monotonic()
         # Per-interval authoritative and speculative work instrumentation.
@@ -264,34 +287,40 @@ class StreamServer:
         frame_bytes: list[int] = []
         tick_overruns = 0
         last_bytes: int | None = None
+        held_buttons = frozenset()
         try:
             while not reader_task.done():
                 tick_started = time.monotonic()
                 base_started = time.perf_counter()
-                sample_seq = state["seq"]
-                held_buttons = state["held"]
-                pressed_edges = frozenset(state["pressed_edges"])
-                released_edges = frozenset(state["released_edges"])
-                state["pressed_edges"].clear()
-                state["released_edges"].clear()
+                display_tick = (source.tick + 1) % stride == 0
+                # Only the transition into a displayed frame consumes pending input.
+                pressed_edges = released_edges = frozenset()
+                if display_tick:
+                    held_buttons = state["held"]
+                    pressed_edges = frozenset(state["pressed_edges"])
+                    released_edges = frozenset(state["released_edges"])
+                    state["pressed_edges"].clear()
+                    state["released_edges"].clear()
+                sample_seq = state["seq"] if display_tick else state["applied_seq"]
                 reused_sample = sample_seq == state["applied_seq"]
                 if catalog.mode == "select_one":
                     step_buttons = held_buttons or normalize_held(catalog.mode, valid, pressed_edges)
                 else:
-                    step_buttons = held_buttons | (pressed_edges - held_buttons)
+                    step_buttons = held_buttons | pressed_edges
                 t_emu = time.perf_counter()
                 tree_hit = False
-                if tree is not None:
+                if tree is not None and display_tick:
                     rgb, tree_hit = tree.advance(source, step_buttons)
+                    tree.root_held = held_buttons
                     tree_hits += int(tree_hit)
                     tree_misses += int(not tree_hit)
                 else:
                     source.step(step_buttons)
                     rgb = None
                 emu_ms.append((time.perf_counter() - t_emu) * 1000.0)
-                if predictor is not None:
+                if display_tick and predictor is not None:
                     predictor.observe(held_buttons)
-                if state["seq"] > state["applied_seq"]:
+                if display_tick and sample_seq > state["applied_seq"]:
                     state["applied_seq"] = state["seq"]
                     input_status(state["seq"], "applied", source.tick)
                 if evaluation:
@@ -307,14 +336,17 @@ class StreamServer:
                     }).encode()))
                 queued = writer.transport.get_write_buffer_size()
                 netmon.note_queue(queued)
-                decision = scheduler.decide(netmon, last_bytes=last_bytes)
+                decision = scheduler.decide(netmon, last_bytes=last_bytes) if display_tick else None
                 preview_result = {
                     "work_ms": 0.0, "branch_ms": [], "attempted": 0,
                     "sent": 0, "stop_reason": "no_branches" if not branches else "not_scheduled",
                     "expanded": 0,
                 }
                 scheduled_next_tick = next_t + dt
-                if not decision.send:
+                if decision is None:
+                    # The input and simulation tick still count. Leave the codec reference alone.
+                    base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
+                elif not decision.send:
                     netmon.note_frame_dropped()
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
                 else:
@@ -361,18 +393,18 @@ class StreamServer:
                         else:
                             remaining = None
                             if self.stream_budget_kbps:
-                                remaining = max(0, int(self.stream_budget_kbps * 125 * dt) - len(frame))
+                                remaining = max(0, int(self.stream_budget_kbps * 125 * display_dt) - len(frame))
                             sample = netmon.sample()
                             if sample.bw_down_kbps is not None:
-                                base_rate_kbps = last_bytes * self.fps * 8.0 / 1000.0
+                                base_rate_kbps = last_bytes / display_dt * 8.0 / 1000.0
                                 headroom_kbps = max(0.0, sample.bw_down_kbps - base_rate_kbps)
                                 link_remaining = int(
                                     headroom_kbps * self.preview_network_headroom_fraction
-                                    * 125.0 * dt
+                                    * 125.0 * display_dt
                                 )
                                 remaining = (link_remaining if remaining is None
                                              else min(remaining, link_remaining))
-                            order = self._preview_order(branches, header.tick, predictor)
+                            order = self._preview_order(branches, header.tick // stride, predictor)
                             preview_result = await self._expand_tree_and_send(
                                 tree, source, writer, netmon, header,
                                 decision.quality, preview_cutoff, rgb,
@@ -538,7 +570,7 @@ class StreamServer:
                 image = bytes([alias])
                 flags |= FLAG_PREVIEW_ALIAS
             header = FrameHeader(
-                base.tick + 1, base.tick, base.input_seq, base.server_ts,
+                base.tick + tree.stride, base.tick, base.input_seq, base.server_ts,
                 base.deadline_ms, flags, child.branch_id,
             )
             frame = pack_frame(header, image)
@@ -605,7 +637,7 @@ def main() -> None:
     p.add_argument("--rom", help="GBA ROM path for --source mgba (any .gba works)")
     p.add_argument("--rom-dir", default="roms", help="directory with user-supplied ROMs (emulator sources)")
     p.add_argument("--speculative-branches", type=int, choices=range(256), metavar="0..255", default=0,
-                   help="maximum one-tick input alternatives per confirmed frame (default 0)")
+                   help="maximum next-display input alternatives per confirmed frame (default 0)")
     p.add_argument("--share-previews", action="store_true", help="reuse identical nonempty sibling patches")
     p.add_argument("--stream-budget-kbps", type=int, default=0,
                    help="per-tick stream budget for admitting previews; confirmed frames always go first")
@@ -627,7 +659,7 @@ def main() -> None:
                    help="time reserved before the next authoritative tick (default 1 ms)")
     p.add_argument("--preview-network-headroom-fraction", type=float, default=0.9,
                    help="fraction of measured link headroom previews may consume (default 0.9)")
-    p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--fps", type=int, default=30, help="stub tick rate (mGBA always uses native timing)")
     p.add_argument("--quality", type=int, default=90, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument(
         "--keyframe-interval",
@@ -655,7 +687,9 @@ def main() -> None:
         )
 
     try:
-        _source().close()
+        probe = _source()
+        simulation_fps = getattr(probe, "native_fps", args.fps)
+        probe.close()
     except (NotImplementedError, ValueError, OSError) as exc:
         raise SystemExit(str(exc))
 
@@ -663,7 +697,7 @@ def main() -> None:
         _source,
         host=args.host,
         port=args.port,
-        fps=args.fps,
+        fps=simulation_fps,
         quality=args.quality,
         deadline_ms=args.deadline_ms,
         game_name=_game_name(args.source, args.rom),

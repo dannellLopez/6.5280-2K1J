@@ -61,7 +61,7 @@ counts add other single-button inputs. Button combinations still run through
 normal authoritative simulation.
 
 After sending a confirmed frame the server restores the same snapshot for each
-alternative and simulates one tick. It sends a patch covering changed codec
+alternative and simulates to the next display tick. It sends a patch covering changed codec
 blocks. By default a sticky Markov predictor ranks branches so limited preview
 budget prefers likely next inputs (`--preview-order probability`). Use
 `roundrobin` to rotate instead. Preview work is capped to a fraction of each
@@ -98,7 +98,7 @@ runs, CSV/JSON reports, and Linux server-side rate/delay controls
 
 ## Play a GBA ROM
 
-Place your GBA ROM at `roms/game.gba`. Build the mGBA
+Place your GBA ROM at `roms/pacman.gba`. Build the mGBA
 worker using the instructions under **Headless GBA emulation** below.
 Run these commands from the repository directory.
 
@@ -107,7 +107,7 @@ Run these commands from the repository directory.
 ```bash
 source .venv/bin/activate
 python -m cloudpac.server --host 0.0.0.0 --port 5280 \
-  --source mgba --rom roms/game.gba --fps 30
+  --source mgba --rom roms/pacman.gba
 ```
 
 **Client window:**
@@ -205,14 +205,18 @@ On macOS the same script works; with a working Homebrew mGBA library you can
 instead use `make MGBA_PREFIX=/opt/homebrew`.
 
 ```bash
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30
+python -m cloudpac.play --source mgba --rom roms/pacman.gba --display-fps 30
 # No window: run the complete server/client path for five seconds
-python -m cloudpac.play --source mgba --rom tests/fixtures/test.gba --fps 30 --headless --duration 5 --random-inputs
+python -m cloudpac.play --source mgba --rom roms/pacman.gba --display-fps 30 --headless --duration 5 --random-inputs
 pytest
 ```
 
-Each server tick advances one native GBA frame;
-`--fps` controls server pacing, not the emulator's internal hardware clock.
+mGBA runs at its native 59.73 Hz. Pass `--display-fps 30` to the client or
+`cloudpac.play` for half rate, or `20` for one third. Omit it for full rate.
+The server accepts nominal 60/k or exact native rates divided by integer k.
+For each group of k ticks, the previous held input continues for k−1 ticks.
+The final tick consumes the newest sample and sends the resulting video frame.
+The client samples once per display interval. Previews use the same timing.
 
 `MgbaFrameSource.snapshot()` returns an immutable `State`; `restore(state)`
 switches the adapter's current state back to it. The next step branches from that
