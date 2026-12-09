@@ -10,6 +10,7 @@ Each client connection gets its own independent game session.
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import contextlib
 import logging
@@ -82,7 +83,7 @@ class StreamServer:
         quality: int = 90,
         deadline_ms: int = 100,
         game_name: str = "pacman",
-        scheduler: str = "minimal",
+        scheduler: str = "adaptive",
         speculative_branches: int = 0,
         share_previews: bool = False,
         stream_budget_kbps: int = 0,
@@ -234,7 +235,9 @@ class StreamServer:
         scheduler = FrameScheduler(
             base_quality=self.quality,
             base_deadline_ms=self.deadline_ms,
-            enabled=self.scheduler_mode == "minimal",
+            max_branches=len(branches),
+            max_depth=path_depth,
+            enabled=self.scheduler_mode in ("adaptive", "minimal"),
         )
 
         pending_inputs: dict[int, tuple] = {}
@@ -327,8 +330,9 @@ class StreamServer:
                 return None
             return max(0, int(self.stream_budget_kbps * 125 * display_dt) - confirmed_len)
 
-        async def build_previews(working, root, order, base, quality, remaining, cutoff):
+        async def build_previews(working, root, order, base, quality, remaining, cutoff, active_depth):
             nonlocal tree
+            working.max_depth = active_depth
             try:
                 result = await asyncio.to_thread(
                     working.expand, preview_source, order=order,
@@ -350,7 +354,7 @@ class StreamServer:
                 if base is not None:
                     sent, stop = await self._send_tree_previews(
                         working, writer, netmon, base, quality, cutoff,
-                        share=share, remaining=remaining, order=order, path_depth=path_depth,
+                        share=share, remaining=remaining, order=order, path_depth=active_depth,
                         delta=delta, sizes=preview_bytes,
                         active=lambda: tree is working and tree.root is working_root and not reader_task.done(),
                     )
@@ -464,7 +468,9 @@ class StreamServer:
                     if tree is not None and tree.root is None:
                         tree.reset(source.snapshot(), rgb, source.tick)
                     t_enc = time.perf_counter()
-                    image = (encode_pixel_exact(rgb) if getattr(source, "_pixel_exact_video", False)
+                    use_palette = os.environ.get("INTRA_PALETTE") not in (None, "", "0")
+                    image = (encode_pixel_exact(rgb)
+                             if (getattr(source, "_pixel_exact_video", False) and not use_palette)
                              else video.encode(rgb, decision.quality))
                     encode_ms.append((time.perf_counter() - t_enc) * 1000.0)
                     frame_bytes.append(len(image))
@@ -485,12 +491,14 @@ class StreamServer:
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
                     remaining = _preview_byte_budget(len(frame))
                 if display_tick and tree is not None and (preview_task is None or preview_task.done()):
+                    active_branches = decision.speculative_branches if decision is not None else len(branches)
+                    active_depth = decision.preview_depth if decision is not None else path_depth
                     cutoff = next_t + display_dt - self.preview_deadline_margin_ms / 1000
-                    if time.monotonic() < cutoff:
-                        order = self._preview_order(branches, source.tick // stride, predictor)
+                    if active_branches > 0 and active_depth > 0 and time.monotonic() < cutoff:
+                        order = self._preview_order(branches, source.tick // stride, predictor)[:active_branches]
                         preview_task = asyncio.create_task(build_previews(
                             tree.fork(), tree.root, order, header,
-                            decision.quality if header is not None else self.quality, remaining, cutoff,
+                            decision.quality if header is not None else self.quality, remaining, cutoff, active_depth,
                         ))
                 next_t += dt
                 now = time.monotonic()
@@ -723,9 +731,9 @@ def main() -> None:
     p.add_argument("--deadline-ms", type=int, default=100, help="base display deadline; scheduler may raise it from RTT")
     p.add_argument(
         "--scheduler",
-        choices=["off", "minimal"],
-        default="minimal",
-        help="frame scheduler: off=fixed quality/deadline+queue drop; minimal=netmon-aware quality/deadline/skip",
+        choices=["off", "adaptive", "minimal"],
+        default="adaptive",
+        help="frame scheduler: off=fixed quality/deadline+queue drop; adaptive (alias: minimal)=netmon-aware quality/deadline/skip + dynamic speculation depth/branches",
     )
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()

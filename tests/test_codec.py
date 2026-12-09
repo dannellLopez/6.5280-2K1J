@@ -168,3 +168,43 @@ def test_pixel_exact_stream_codec_roundtrip():
     np.testing.assert_array_equal(StreamCodec().decode(legacy_frame), frame)
     with pytest.raises(ValueError):
         decode_frame(legacy_frame[:-3])
+
+
+def test_palette_stream_roundtrip_and_dct_fallback():
+    enc = StreamCodec(keyframe_interval=0, palette=True)
+    dec = StreamCodec(keyframe_interval=0)
+    src = StubPacman()
+    f1 = src.render().copy()
+    for _ in range(8):
+        src.step(frozenset({3}))
+    f2 = src.render().copy()
+
+    b1 = enc.encode(f1, 95)
+    b2 = enc.encode(f2, 95)
+    assert b1[4] == 6  # palette intra
+    assert b2[4] == 7  # palette inter XOR-delta
+    assert len(b2) < len(b1)
+
+    np.testing.assert_array_equal(decode_frame(b1), f1)
+    np.testing.assert_array_equal(dec.decode(b1), f1)
+    np.testing.assert_array_equal(dec.decode(b2), f2)
+
+    # Inter palette frame without a reference must fail.
+    with pytest.raises(ValueError):
+        StreamCodec().decode(b2)
+
+    # >256 unique colors automatically falls back to DCT, then back to palette.
+    rng = np.random.default_rng(42)
+    noisy = rng.integers(0, 256, size=f1.shape, dtype=np.uint8)
+    b_dct = enc.encode(noisy, 80)
+    assert b_dct[4] in (1, 3)
+    got_noisy = dec.decode(b_dct)
+    assert got_noisy.shape == noisy.shape
+
+    b_pal_again = enc.encode(f1, 95)
+    assert b_pal_again[4] == 6
+    np.testing.assert_array_equal(dec.decode(b_pal_again), f1)
+
+    enc.close()
+    dec.close()
+
