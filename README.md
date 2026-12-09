@@ -63,26 +63,9 @@ directions. For mGBA, five covers the four directions plus release; larger
 counts add other single-button inputs. Button combinations still run through
 normal authoritative simulation.
 
-The server predicts possible inputs at upcoming display ticks. Each tree edge
-advances one display interval and applies its new input on the final emulator
-tick. Clients that support prediction paths can receive multiple frames ahead.
-Each preview patch references its parent and carries the ordered inputs needed
-to reach it. When the server confirms a branch, compatible clients reuse its
-cached descendants. The server sends the missing patches, and clients discard
-paths from branches that were pruned. Older clients can still receive previews.
-
-The client uses deadline-based playback by default. The first input targets
-two display ticks beyond the last
-confirmation, and subsequent inputs advance one slot at a time. Adjust the
-lead with `--playout-lead` if inputs arrive too late. Each target
-is due one display interval after sampling. The server queues inputs for
-their target ticks and moves late inputs to the next eligible tick. The client
-discards affected predictions when the server reports a retimed input.
-A missed deadline falls back to confirmed video at or before the target.
-When an input change misses, its first available confirmation takes priority
-over later previews. The next display deadline stays on the input clock.
-
-Set `--preview-tree-depth` to limit how far ahead to compute and send. For example:
+Set `--preview-tree-depth` to limit how far ahead the server computes and sends
+previews. Set `--stream-budget-kbps` to cap the per-interval budget available to
+previews.
 
 ```bash
 python -m cloudpac.play --source mgba --rom roms/pacman.gba --windowed \
@@ -90,18 +73,7 @@ python -m cloudpac.play --source mgba --rom roms/pacman.gba --windowed \
   --stream-budget-kbps 8000
 ```
 
-The server prioritizes confirmed frames and admits previews from the remaining
-per-display byte budget. A separate emulator worker expands the tree breadth-first
-while the server receives inputs. The predictor ranks candidate inputs within each
-level. Expansion stops at the configured depth or when the compute budget runs
-out. `--preview-tree-nodes` adds an optional cap. The number of paths that reach
-the client also depends on the available bandwidth.
-
-To compare, run a fixed replay with and without the flag. Headless summaries
-report confirmed FPS, total bandwidth, previewed inputs, input-to-preview-ready
-time and input-to-confirmed-frame time. A preview can depict the same pixels
-during a freeze or a blocked move. GUI evaluation also reports
-`input_to_preview_presentation_ms` for previews that reached a display flip.
+See [Design](#design) for timing, path selection, and cache reuse.
 
 ### Headless client, traces and tests
 
@@ -183,28 +155,53 @@ The server has no authentication. Don't expose it beyond the firewall list. The 
 about $0.07/hr; stop it with `gcloud compute instances stop cloudpac-east --zone=us-east4-a`
 if it won't be used for a while (the IP stays reserved). I think its fine to keep it running, I set a spend limit on my account so might just be easier. 
 
-## Current Architecture
+## Design
 
-```
- client machine                                     server machine
-┌────────────────────────┐ INPUT (full state, seq)  ┌──────────────────────────────┐
-│ buttons / keys / replay│ ───────────────────────▶│ sample latest state per tick│
-│ HUD (local metrics)    │   FEEDBACK (+ echo ts)  │ netmon: RTT / bw / loss /   │
-│ decode JPEG, display   │ ───────────────────────▶│   queue occupancy           │
-│ measure input→frame ms │◀─────────────────────── │ FrameSource.step → render    │
-└────────────────────────┘   FRAME (tags + JPEG)   │   → JPEG encode → send/drop  │
-                                                   └──────────────────────────────┘
-```
+The server runs the authoritative emulator. The client samples controls, sends
+each sample with a target display tick, and presents streamed frames. Confirmed
+video and speculative patches share one ordered TCP connection.
 
-Interactive clients send one complete held-button sample per negotiated game frame.
-The server applies the latest received state on each game tick and reuses it
-when a newer sample has not arrived. Press/release edges travel with the sample
-so brief taps survive when multiple samples arrive before a server tick.
+### Frame and input timing
 
-Server netmon (`cloudpac/netmon.py`) updates on each FEEDBACK: RTT from echoed
-`server_ts`, downlink/uplink kb/s, loss vs frames sent in the interval, and
-TCP write-buffer occupancy vs `MAX_BACKLOG_BYTES`. Logged as `netmon ...`.
+The emulator runs at $F$ ticks per second (about 59.73 Hz for mGBA). At display
+stride $k$, the client samples and displays at $F/k$. The server keeps the
+previous input for the first $k-1$ native ticks and applies the next sample on
+the final tick. At stride 3, a change from Right to Left runs Right, Right, then
+Left and sends the resulting display frame.
 
+The default input lead targets two display ticks past the last confirmation.
+Later samples advance the target one tick at a time. Each target is due one
+display interval after sampling. The server moves late samples to the next
+eligible tick. The client uses a matching preview when the target frame is due
+and confirmation is still pending. A miss falls back to confirmed video, and
+the next deadline stays on schedule.
+
+### Prediction and cache reuse
+
+A separate emulator worker expands paths breadth-first while the server receives
+inputs. Each tree edge spans one display interval. Branches share the first
+$k-1$ native ticks and differ on the final tick. Expansion stops at the
+configured depth, the compute deadline, or the optional node cap. The server
+sends confirmed video first and uses the remaining bandwidth for patches.
+
+When the server confirms a predicted branch, it promotes that subtree and tells
+the client which branch won. A cached path such as **Right → Left → Up**
+becomes **Left → Up** after Right is confirmed. Each retained patch still
+references its parent, with the new confirmed image as the root. The server
+skips patches the client already has and sends missing descendants. A gap in
+confirmations or a fresh authoritative state clears the cache. Both sides
+negotiate cache reuse at connection time.
+
+### Latency and bandwidth
+
+The display interval is $T=k/F$. A bundle of $S$ bits takes $S/B$ seconds to
+send over a downlink of $B$ bits per second. A stream that sends one bundle per
+interval can sustain $S \le BT$. Estimate delivery time $D$ from measured total
+RTT, $S/B$, and a processing and queueing allowance. With one display interval
+between sampling and presentation, the network model calls for at least
+$\max(0, \lceil D/T \rceil - 1)$ intervals of lookahead. The tree must also
+span the distance from the confirmed state to the input target. Timely coverage
+depends on which branches fit the compute and byte budgets.
 
 ### Codebase layout for Cloudpac
 
