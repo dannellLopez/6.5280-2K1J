@@ -153,6 +153,26 @@ network, run the same input walk through both:
 python -m tools.preview_bytes --source mgba --rom roms/pacman.gba --ticks 600 --stride 2 --depth 2
 ```
 
+Measured with `tools.preview_bytes` (quality 90, stride 2, seeded random walk of
+directions, depth-1 previews of five branches each):
+
+| Source | Previews | Rectangle, mean | Changed blocks, mean | Saved |
+| --- | --- | --- | --- | --- |
+| Stub Pac-Man | 1,573 | 11,597 B | 1,406 B | 87.9% |
+| mGBA `pacman.gba`, after warm-up into gameplay (`--warmup 600`) | 1,500 | 11,564 B | 3,213 B | 72.2% |
+| mGBA `pacman.gba`, no warm-up (title and intro screens) | 490 | 10,288 B | 10,121 B | 1.6% |
+
+The saving depends on how much of the screen changes. On the title screen nearly
+every block changes, so blocks match the rectangle. Measure from gameplay.
+Block patches decode in about 0.1 ms (stub) to 0.7 ms (ROM). The largest
+per-pixel error against the child frame is 33 to 36 levels either way: the patch
+is lossy at the chosen quality, as the rectangle is.
+
+An end-to-end A/B on the 2-vCPU VM (60 ms RTT, 12 Mbit/s, depth 2) was too noisy to
+report. The VM also hosts the live service, most runs received fewer than 25
+previews, and some had p50 latency above 1 s. Rerun it on an idle machine
+before quoting `bytes_per_correct_frame_displayed` for the two encoders.
+
 ## Logging and reproducibility
 
 Events are `session`, `input`, `input_status`, `input_tick`, `received`, `decoded`,
