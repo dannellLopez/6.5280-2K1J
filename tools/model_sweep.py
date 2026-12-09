@@ -181,6 +181,8 @@ def measure_trial(path, interval_ms):
     bundles = {}
     applied_on_target = 0
     presented_frames = 0
+    preview_bytes = 0
+    reused_patches = 0
     for e in events:
         kind = e["event"]
         if kind == "presented":
@@ -188,6 +190,8 @@ def measure_trial(path, interval_ms):
             presented_frames += 1
         elif kind == "preview_ready":
             first_ready.setdefault(e["input_seq"], e["t"])
+        elif kind == "preview_cache_rebased":
+            reused_patches += e["patches"]
         elif kind == "input":
             targets[e["seq"]] = e.get("target_tick")
             if e["buttons"] != held:
@@ -196,6 +200,8 @@ def measure_trial(path, interval_ms):
         elif kind == "input_status" and e["status"] == "applied":
             applied_on_target += targets.get(e["seq"]) == e["tick"]
         elif kind == "received":
+            if e["speculative"]:
+                preview_bytes += e["bytes"]
             base = e["base_tick"] if e["speculative"] else e["tick"]
             bundles[base] = bundles.get(base, 0) + e["bytes"]
     shown = [(first_presented[s]["t"] - t, first_presented[s]["speculative"])
@@ -209,6 +215,7 @@ def measure_trial(path, interval_ms):
     return dict(changes=len(changes), shown=len(shown), preview_first=sum(spec for _, spec in shown),
                 preview_ready_by_deadline=sum(ms <= interval_ms for ms in ready_ms),
                 preview_ready_p50_ms=statistics.median(ready_ms) if ready_ms else None,
+                preview_bytes=preview_bytes, reused_patches=reused_patches,
                 presented_fps=presented_frames / end["t"],
                 input_to_flip_p50_ms=statistics.median(latencies) if shown else None,
                 input_to_flip_p95_ms=latencies[math.ceil(.95 * len(latencies)) - 1] if shown else None,

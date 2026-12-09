@@ -67,8 +67,9 @@ The server predicts possible inputs at upcoming display ticks. Each tree edge
 advances one display interval and applies its new input on the final emulator
 tick. Clients that support prediction paths can receive multiple frames ahead.
 Each preview patch references its parent and carries the ordered inputs needed
-to reach it. The client follows a cached path as samples match and discards
-paths that disagree with a confirmed frame. Older clients receive one interval.
+to reach it. When the server confirms a branch, compatible clients reuse its
+cached descendants. The server sends the missing patches, and clients discard
+paths from branches that were pruned. Older clients can still receive previews.
 
 The client uses deadline-based playback by default. The first input targets
 two display ticks beyond the last

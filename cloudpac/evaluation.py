@@ -184,7 +184,7 @@ class Evaluation:
 
     def present(self, header, rgb=None):
         with self.lock:
-            identity = (header.tick, header.branch_id)
+            identity = (header.tick, header.branch_id if header.speculative else 0)
             if identity != self.last_presented:
                 self.last_presented = identity
                 self.emit('presented', tick=header.tick, input_seq=header.input_seq,

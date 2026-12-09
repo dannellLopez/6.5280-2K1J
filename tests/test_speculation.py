@@ -233,6 +233,63 @@ def test_server_sends_two_step_patches_in_path_order():
     assert game.tick == base.tick
 
 
+def test_promoted_previews_reuse_cached_patches_without_resending():
+    from cloudpac.protocol import FLAG_PREVIEW_REBASE, unpack_preview_path
+    from cloudpac.spectree import PredictionTree
+
+    game = StubPacman()
+    tree = PredictionTree(branches=[(1,), (2,)], max_depth=2)
+    client = StreamClient('unused', playout_lead=1)
+    client.params.update(preview_path_depth=2, preview_rebase_v1=True, frame_stride=1, fps=60)
+    client._branches = ((1,), (2,))
+    client._writer = Mock()
+    writer = Mock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    netmon = NetworkMonitor(65536)
+    codec = StreamCodec()
+    rgb = game.render()
+    base = FrameHeader(game.tick, game.tick, 0, time.time(), 1000)
+    client._on_frame(base, codec.encode(rgb), 0)
+
+    def expand_and_deliver(base):
+        writer.reset_mock()
+        asyncio.run(StreamServer._expand_tree_and_send(
+            tree, game, writer, netmon, base, 95, time.monotonic() + 2, game.render(), path_depth=2,
+        ))
+        frames = [unpack_frame(call.args[0][5:]) for call in writer.write.call_args_list]
+        for header, payload in frames:
+            client._on_frame(header, payload, len(payload))
+        return frames
+
+    assert len(expand_and_deliver(base)) == 6
+    rgb, hit = tree.advance(game, [1], keep_sent=True)
+    assert hit
+    promoted = replace(base, tick=game.tick, base_tick=game.tick, input_seq=1,
+                       flags=FLAG_PREVIEW_REBASE, branch_id=1)
+    client._on_frame(promoted, codec.encode(rgb), 0)
+    window = client._preview_windows[promoted.tick]
+    assert set(window.patches) == {(1,), (2,)}
+    client._seq = 1
+    client.send_buttons([2], stamp=time.monotonic() - .1)
+    shown = client._playout.next_frame()
+    assert shown[0].speculative and shown[0].input_seq == 2
+    assert shown[0].tick == promoted.tick + 1
+    np.testing.assert_array_equal(shown[1], apply_patch(window.rgb, window.patches[(2,)][1]))
+
+    frames = expand_and_deliver(promoted)
+    assert len(frames) == 4
+    assert all(header.tick == promoted.tick + 2 for header, _ in frames)
+    assert {unpack_preview_path(payload)[0] for _, payload in frames} == {
+        (1, 1), (1, 2), (2, 1), (2, 2),
+    }
+    assert len(window.patches) == 6
+
+    # A fresh confirmation (e.g. after a skipped frame) invalidates the cache.
+    fresh = replace(promoted, tick=promoted.tick + 2, base_tick=promoted.tick + 2, flags=0, branch_id=0)
+    client._on_frame(fresh, codec.encode(rgb), 0)
+    assert not client._preview_windows
+
+
 def test_server_receives_input_during_speculative_expansion(monkeypatch):
     from cloudpac.protocol import MSG_INPUT_STATUS, PROTO_VERSION, pack_hello, pack_input, read_message
     from cloudpac.spectree import PredictionTree

@@ -81,6 +81,7 @@ class PredictionTree:
         buttons: Sequence[int] | frozenset[int],
         *,
         render: bool = True,
+        keep_sent: bool = False,
     ) -> tuple[np.ndarray, bool]:
         """Apply authoritative input: promote a warm child or step cold.
 
@@ -102,7 +103,7 @@ class PredictionTree:
             # Promoted node becomes the new root; keep its subtree warm.
             child.edge = ()
             self.root = child
-            self._redepth(child, 0)
+            self._redepth(child, 0, keep_sent)
             self.nodes = self._count(child)
             return child.rgb, True
 
@@ -303,15 +304,16 @@ class PredictionTree:
             stack.extend(node.children.values())
         return True
 
-    def _redepth(self, node: TreeNode, depth: int) -> None:
+    def _redepth(self, node: TreeNode, depth: int, keep_sent: bool) -> None:
         node.depth = depth
-        # A new root changes the base tick and path for every descendant.
-        node.preview_sent = False
+        # A client that can rebase its cache already has the sent descendants.
+        if not keep_sent or depth == 0:
+            node.preview_sent = False
         if depth == 0:
             node.branch_id = None
         for child in node.children.values():
             child.branch_id = self._branch_id.get(child.edge) if depth == 0 else None
-            self._redepth(child, depth + 1)
+            self._redepth(child, depth + 1, keep_sent)
 
     def _count(self, node: TreeNode) -> int:
         return 1 + sum(self._count(c) for c in node.children.values())

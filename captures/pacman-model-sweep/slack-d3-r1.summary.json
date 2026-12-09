@@ -1,0 +1,2011 @@
+{
+  "schema": 1,
+  "metadata": {
+    "label": "slack-d3-r1",
+    "mode": "gui",
+    "host": "127.0.0.1",
+    "port": 50906,
+    "workload": {
+      "replay": "/Users/jairrs/repos/6.5280-2K1J/captures/pacman-model-sweep/turns.jsonl",
+      "random_inputs": false,
+      "seed": 0,
+      "requested_duration_s": 5.5,
+      "trace_sha256": "cc6109b6c1786202aa15eec7b079f0e1ea4b4b025368db47adb5ed260da5c2d8"
+    },
+    "server": {
+      "proto": 2,
+      "game": "pacman",
+      "width": 240,
+      "height": 160,
+      "fps": 59.72750056960583,
+      "input_fps": 19.909166856535276,
+      "display_fps": 19.909166856535276,
+      "frame_stride": 3,
+      "codec": "intra1",
+      "controls": {
+        "mode": "hold_many",
+        "buttons": [
+          {
+            "id": 64,
+            "label": "Up",
+            "keys": [
+              "up"
+            ]
+          },
+          {
+            "id": 128,
+            "label": "Down",
+            "keys": [
+              "down"
+            ]
+          },
+          {
+            "id": 32,
+            "label": "Left",
+            "keys": [
+              "left"
+            ]
+          },
+          {
+            "id": 16,
+            "label": "Right",
+            "keys": [
+              "right"
+            ]
+          },
+          {
+            "id": 1,
+            "label": "A",
+            "keys": [
+              "x"
+            ]
+          },
+          {
+            "id": 2,
+            "label": "B",
+            "keys": [
+              "z"
+            ]
+          },
+          {
+            "id": 512,
+            "label": "L",
+            "keys": [
+              "a"
+            ]
+          },
+          {
+            "id": 256,
+            "label": "R",
+            "keys": [
+              "s"
+            ]
+          },
+          {
+            "id": 8,
+            "label": "Start",
+            "keys": [
+              "return",
+              "enter"
+            ]
+          },
+          {
+            "id": 4,
+            "label": "Select",
+            "keys": [
+              "backspace"
+            ]
+          }
+        ]
+      },
+      "preview_buttons": [
+        [
+          64
+        ],
+        [
+          128
+        ],
+        [
+          32
+        ],
+        [
+          16
+        ],
+        []
+      ],
+      "preview_alias_v1": true,
+      "stream_budget_kbps": 4000,
+      "input_status": true,
+      "input_tick": true,
+      "scheduler": "off",
+      "quality": 90,
+      "rom_sha256": "ef6246be76f35792b0c2ab0dde5e38e033c6e3c04b4179a74809fc18ced527be",
+      "worker_sha256": "323100434b5c2f18e4984a2c5b7a5f85a3dafff40a1937df5dca9e1244e2370e"
+    },
+    "python": "3.14.10",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "code": {
+      "revision": "99d4552f1f45dfc841132c1edc7900fe8028649f",
+      "dirty": false
+    }
+  },
+  "duration_s": 6.03568724996876,
+  "measurement": "software_input_to_presentation",
+  "inputs": 113,
+  "inputs_decoded": 111,
+  "inputs_presented": 45,
+  "inputs_superseded_before_step": 0,
+  "inputs_applied_without_presentation": 67,
+  "inputs_applied_without_decode": 1,
+  "inputs_unconfirmed": 1,
+  "client_input_samples": 113,
+  "display_opportunities": 120,
+  "display_opportunities_reusing_sample": 8,
+  "server_input_ticks": 360,
+  "server_input_ticks_reusing_sample": 248,
+  "server_input_reuse_pct": 68.88888888888889,
+  "client_samples_per_server_tick": 0.3138888888888889,
+  "input_to_preview_ready_ms": {
+    "count": 83,
+    "p50": 13.267041009385139,
+    "p95": 26.336750015616417,
+    "p99": 50.16895796870813,
+    "max": 50.16895796870813
+  },
+  "input_to_preview_presentation_ms": {
+    "count": 65,
+    "p50": 26.532416988629848,
+    "p95": 34.12354097235948,
+    "p99": 77.65754096908495,
+    "max": 77.65754096908495
+  },
+  "preview_input_outcomes": {
+    "ready": 83,
+    "candidate_not_received": 27,
+    "candidate_not_used": 3
+  },
+  "preview_per_input": [
+    {
+      "seq": 1,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 28.21420901454985,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 606,
+      "candidate_age_ms": 0.479,
+      "input_to_confirmed_decode_ms": 254.15587500901893,
+      "input_to_confirmed_presentation_ms": 334.3946250388399,
+      "preview_ready_ahead_of_decode_ms": 225.94166599446908,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 2,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.21645799279212952,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 627,
+      "candidate_age_ms": 0.751,
+      "input_to_confirmed_decode_ms": 93.2578329811804,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 93.04137498838827,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 3,
+      "buttons": [],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 79.29629099089652,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 4,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.12233303906396,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 633,
+      "candidate_age_ms": 21.429,
+      "input_to_confirmed_decode_ms": 94.57133302930743,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 81.44899999024346,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 5,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.23408298147842288,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 636,
+      "candidate_age_ms": 7.778,
+      "input_to_confirmed_decode_ms": 92.87345799384639,
+      "input_to_confirmed_presentation_ms": 127.18745798338205,
+      "preview_ready_ahead_of_decode_ms": 92.63937501236796,
+      "preview_presentation_ahead_of_confirmed_ms": 93.06391701102257
+    },
+    {
+      "seq": 6,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.37820800207555294,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 639,
+      "candidate_age_ms": 6.281,
+      "input_to_confirmed_decode_ms": 91.76750003825873,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 91.38929203618318,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 7,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 24.41870898474008,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 642,
+      "candidate_age_ms": 32.211,
+      "input_to_confirmed_decode_ms": 95.39512504125014,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 70.97641605651006,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 8,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.22962497314438224,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 645,
+      "candidate_age_ms": 9.392,
+      "input_to_confirmed_decode_ms": 87.84337498946115,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 87.61375001631677,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 9,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.30095799593254924,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 648,
+      "candidate_age_ms": 5.219,
+      "input_to_confirmed_decode_ms": 92.02300000470132,
+      "input_to_confirmed_presentation_ms": 128.96770797669888,
+      "preview_ready_ahead_of_decode_ms": 91.72204200876877,
+      "preview_presentation_ahead_of_confirmed_ms": 101.40929097542539
+    },
+    {
+      "seq": 10,
+      "buttons": [],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.20520796533674002,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 651,
+      "candidate_age_ms": 12.665,
+      "input_to_confirmed_decode_ms": 91.81179199367762,
+      "input_to_confirmed_presentation_ms": 126.77195796277374,
+      "preview_ready_ahead_of_decode_ms": 91.60658402834088,
+      "preview_presentation_ahead_of_confirmed_ms": 99.91262498078868
+    },
+    {
+      "seq": 11,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.24824998434633,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 12,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 49.491874990053475,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 660,
+      "candidate_age_ms": 8.331,
+      "input_to_confirmed_decode_ms": 91.8449999880977,
+      "input_to_confirmed_presentation_ms": 126.53574999421835,
+      "preview_ready_ahead_of_decode_ms": 42.35312499804422,
+      "preview_presentation_ahead_of_confirmed_ms": 49.62820798391476
+    },
+    {
+      "seq": 13,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_used",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": null,
+      "candidate_seen": true,
+      "candidate_tick": 660,
+      "candidate_age_ms": 8.527958998456597,
+      "input_to_confirmed_decode_ms": 92.16649999143556,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 14,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 21.9145420123823,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 663,
+      "candidate_age_ms": 30.02,
+      "input_to_confirmed_decode_ms": 92.37924998160452,
+      "input_to_confirmed_presentation_ms": 127.40825000219047,
+      "preview_ready_ahead_of_decode_ms": 70.46470796922222,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 15,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.34562498331069946,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 666,
+      "candidate_age_ms": 8.726,
+      "input_to_confirmed_decode_ms": 92.23829099209979,
+      "input_to_confirmed_presentation_ms": 127.5292499922216,
+      "preview_ready_ahead_of_decode_ms": 91.89266600878909,
+      "preview_presentation_ahead_of_confirmed_ms": 98.00858399830759
+    },
+    {
+      "seq": 16,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 92.23225002642721,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 17,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 50.16895796870813,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 675,
+      "candidate_age_ms": 8.225,
+      "input_to_confirmed_decode_ms": 92.30070799821988,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 42.13175002951175,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 18,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_used",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 675,
+      "candidate_age_ms": 8.360041945707053,
+      "input_to_confirmed_decode_ms": 92.2634580056183,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 19,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.3660410293377936,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 678,
+      "candidate_age_ms": 8.691,
+      "input_to_confirmed_decode_ms": 91.91704099066556,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 91.55099996132776,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 20,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.3755420329980552,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 681,
+      "candidate_age_ms": 8.666,
+      "input_to_confirmed_decode_ms": 92.50479203183204,
+      "input_to_confirmed_presentation_ms": 126.55766704119742,
+      "preview_ready_ahead_of_decode_ms": 92.12924999883398,
+      "preview_presentation_ahead_of_confirmed_ms": 99.30037503363565
+    },
+    {
+      "seq": 21,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.32887497218325734,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 684,
+      "candidate_age_ms": 8.99,
+      "input_to_confirmed_decode_ms": 92.15891698841006,
+      "input_to_confirmed_presentation_ms": 127.60691699804738,
+      "preview_ready_ahead_of_decode_ms": 91.8300420162268,
+      "preview_presentation_ahead_of_confirmed_ms": 99.51445803744718
+    },
+    {
+      "seq": 22,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 92.2828339971602,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 23,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 92.14545803843066,
+      "input_to_confirmed_presentation_ms": 127.53837503260002,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 24,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 1.5250830329023302,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 693,
+      "candidate_age_ms": 9.899,
+      "input_to_confirmed_decode_ms": 92.13608299614862,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 90.61099996324629,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 25,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 21.657167002558708,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 696,
+      "candidate_age_ms": 30.842,
+      "input_to_confirmed_decode_ms": 91.35837497888133,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 69.70120797632262,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 26,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 1.5892500523477793,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 699,
+      "candidate_age_ms": 10.045,
+      "input_to_confirmed_decode_ms": 92.11587504250929,
+      "input_to_confirmed_presentation_ms": 127.4558330187574,
+      "preview_ready_ahead_of_decode_ms": 90.52662499016151,
+      "preview_presentation_ahead_of_confirmed_ms": 100.66533298231661
+    },
+    {
+      "seq": 27,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.9987090015783906,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 702,
+      "candidate_age_ms": 9.493,
+      "input_to_confirmed_decode_ms": 92.00920898001641,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 91.01049997843802,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 28,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 25.032582983840257,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 705,
+      "candidate_age_ms": 33.486,
+      "input_to_confirmed_decode_ms": 92.1557080000639,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 67.12312501622364,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 29,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.260958008468151,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 708,
+      "candidate_age_ms": 11.743,
+      "input_to_confirmed_decode_ms": 92.1735410229303,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 88.91258301446214,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 30,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.9190420173108578,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 711,
+      "candidate_age_ms": 11.398,
+      "input_to_confirmed_decode_ms": 92.11312502156943,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.19408300425857,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 31,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.7706249966286123,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 714,
+      "candidate_age_ms": 11.179,
+      "input_to_confirmed_decode_ms": 86.42545796465129,
+      "input_to_confirmed_presentation_ms": 127.18904198845848,
+      "preview_ready_ahead_of_decode_ms": 83.65483296802267,
+      "preview_presentation_ahead_of_confirmed_ms": 100.40945903165266
+    },
+    {
+      "seq": 32,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.4782500113360584,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 717,
+      "candidate_age_ms": 10.979,
+      "input_to_confirmed_decode_ms": 91.99870802694932,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.52045801561326,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 33,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.30924998316914,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 34,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 1.5287499991245568,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 723,
+      "candidate_age_ms": 10.082,
+      "input_to_confirmed_decode_ms": 91.9978340389207,
+      "input_to_confirmed_presentation_ms": 126.87391700455919,
+      "preview_ready_ahead_of_decode_ms": 90.46908403979614,
+      "preview_presentation_ahead_of_confirmed_ms": 100.10904195951298
+    },
+    {
+      "seq": 35,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.9210830107331276,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 726,
+      "candidate_age_ms": 11.294,
+      "input_to_confirmed_decode_ms": 92.01999998185784,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.09891697112471,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 36,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 21.420834003947675,
+      "last_attempt": "already_previewed",
+      "candidate_seen": true,
+      "candidate_tick": 729,
+      "candidate_age_ms": 29.915,
+      "input_to_confirmed_decode_ms": 92.11308398516849,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 70.69224998122081,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 37,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 0.38529199082404375,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 732,
+      "candidate_age_ms": 8.822,
+      "input_to_confirmed_decode_ms": 92.10049995454028,
+      "input_to_confirmed_presentation_ms": 127.22970795584843,
+      "preview_ready_ahead_of_decode_ms": 91.71520796371624,
+      "preview_presentation_ahead_of_confirmed_ms": 100.96412495477125
+    },
+    {
+      "seq": 38,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.0470829806290567,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 735,
+      "candidate_age_ms": 11.538,
+      "input_to_confirmed_decode_ms": 91.99204097967595,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 88.94495799904689,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 39,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 24.95900000212714,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 738,
+      "candidate_age_ms": 33.481,
+      "input_to_confirmed_decode_ms": 92.05850004218519,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 67.09950004005805,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 40,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.425000002607703,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 741,
+      "candidate_age_ms": 11.948,
+      "input_to_confirmed_decode_ms": 92.13000000454485,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 88.70500000193715,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 41,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.8721659909933805,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 744,
+      "candidate_age_ms": 11.428,
+      "input_to_confirmed_decode_ms": 92.05533296335489,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.1831669723615,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 42,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.751291962340474,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 747,
+      "candidate_age_ms": 11.239,
+      "input_to_confirmed_decode_ms": 86.46679198136553,
+      "input_to_confirmed_presentation_ms": 127.17429199256003,
+      "preview_ready_ahead_of_decode_ms": 83.71550001902506,
+      "preview_presentation_ahead_of_confirmed_ms": 100.56595801142976
+    },
+    {
+      "seq": 43,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.6179999695159495,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 750,
+      "candidate_age_ms": 11.095,
+      "input_to_confirmed_decode_ms": 92.04908297397196,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.43108300445601,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 44,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.16716595599428,
+      "input_to_confirmed_presentation_ms": 125.89475000277162,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 45,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.5717499665915966,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 756,
+      "candidate_age_ms": 11.073,
+      "input_to_confirmed_decode_ms": 91.96324995718896,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.39149999059737,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 46,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 21.890167030505836,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 759,
+      "candidate_age_ms": 30.377,
+      "input_to_confirmed_decode_ms": 92.11708401562646,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 70.22691698512062,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 47,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.124999988358468,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 762,
+      "candidate_age_ms": 11.662,
+      "input_to_confirmed_decode_ms": 92.05479198135436,
+      "input_to_confirmed_presentation_ms": 126.84774998342618,
+      "preview_ready_ahead_of_decode_ms": 88.92979199299589,
+      "preview_presentation_ahead_of_confirmed_ms": 99.98620802070946
+    },
+    {
+      "seq": 48,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 2.66991596436128,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 765,
+      "candidate_age_ms": 11.169,
+      "input_to_confirmed_decode_ms": 92.00891596265137,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 89.33899999829009,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 49,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 26.21474995976314,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 768,
+      "candidate_age_ms": 34.652,
+      "input_to_confirmed_decode_ms": 92.1593329985626,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 65.94458303879946,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 50,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.3103330060839653,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 771,
+      "candidate_age_ms": 11.784,
+      "input_to_confirmed_decode_ms": 92.08891598973423,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 88.77858298365027,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 51,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 4.1740829474292696,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 774,
+      "candidate_age_ms": 12.657,
+      "input_to_confirmed_decode_ms": 92.07766695180908,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 87.90358400437981,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 52,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.994832979515195,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 777,
+      "candidate_age_ms": 12.544,
+      "input_to_confirmed_decode_ms": 92.00870798667893,
+      "input_to_confirmed_presentation_ms": 127.25462496746331,
+      "preview_ready_ahead_of_decode_ms": 88.01387500716373,
+      "preview_presentation_ahead_of_confirmed_ms": 100.83958297036588
+    },
+    {
+      "seq": 53,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.6852920311503112,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 780,
+      "candidate_age_ms": 12.199,
+      "input_to_confirmed_decode_ms": 96.20825003366917,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 92.52295800251886,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 54,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 22.545041982084513,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 783,
+      "candidate_age_ms": 30.991,
+      "input_to_confirmed_decode_ms": 92.15366700664163,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 69.60862502455711,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 55,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 18.933416984509677,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 786,
+      "candidate_age_ms": 23.245,
+      "input_to_confirmed_decode_ms": 86.60716697340831,
+      "input_to_confirmed_presentation_ms": 127.00820795726031,
+      "preview_ready_ahead_of_decode_ms": 67.67374998889863,
+      "preview_presentation_ahead_of_confirmed_ms": 99.98033294687048
+    },
+    {
+      "seq": 56,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 3.2418330083601177,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 789,
+      "candidate_age_ms": 11.687,
+      "input_to_confirmed_decode_ms": 92.06341597018763,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 88.82158296182752,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 57,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.22624999145046,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 58,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 6.002624984830618,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 795,
+      "candidate_age_ms": 14.521,
+      "input_to_confirmed_decode_ms": 85.91904200147837,
+      "input_to_confirmed_presentation_ms": 126.50941702304408,
+      "preview_ready_ahead_of_decode_ms": 79.91641701664776,
+      "preview_presentation_ahead_of_confirmed_ms": 100.10345902992412
+    },
+    {
+      "seq": 59,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 5.081334034912288,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 798,
+      "candidate_age_ms": 13.583,
+      "input_to_confirmed_decode_ms": 92.0137920184061,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 86.9324579834938,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 60,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 89.89187504630536,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 61,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 5.632874963339418,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 804,
+      "candidate_age_ms": 14.122,
+      "input_to_confirmed_decode_ms": 92.06204197835177,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 86.42916701501235,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 62,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 5.28495799517259,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 807,
+      "candidate_age_ms": 15.169,
+      "input_to_confirmed_decode_ms": 92.02412498416379,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 86.7391669889912,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 63,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 5.2179580088704824,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 810,
+      "candidate_age_ms": 13.72,
+      "input_to_confirmed_decode_ms": 86.83408302022144,
+      "input_to_confirmed_presentation_ms": 126.63454102585092,
+      "preview_ready_ahead_of_decode_ms": 81.61612501135096,
+      "preview_presentation_ahead_of_confirmed_ms": 100.51329102134332
+    },
+    {
+      "seq": 64,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.604417003691196,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 813,
+      "candidate_age_ms": 25.092,
+      "input_to_confirmed_decode_ms": 92.04154199687764,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 75.43712499318644,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 65,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.14520798902959,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 66,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.154166983440518,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 819,
+      "candidate_age_ms": 21.601,
+      "input_to_confirmed_decode_ms": 87.04724995186552,
+      "input_to_confirmed_presentation_ms": 126.72316696261987,
+      "preview_ready_ahead_of_decode_ms": 73.893082968425,
+      "preview_presentation_ahead_of_confirmed_ms": 100.49604199593887
+    },
+    {
+      "seq": 67,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.752416966482997,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 822,
+      "candidate_age_ms": 25.247,
+      "input_to_confirmed_decode_ms": 92.0807080110535,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 75.3282910445705,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 68,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.14658401813358,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 69,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 17.353750008624047,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 828,
+      "candidate_age_ms": 25.886,
+      "input_to_confirmed_decode_ms": 86.68037498136982,
+      "input_to_confirmed_presentation_ms": 126.59175001317635,
+      "preview_ready_ahead_of_decode_ms": 69.32662497274578,
+      "preview_presentation_ahead_of_confirmed_ms": 100.4694169969298
+    },
+    {
+      "seq": 70,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.545124992262572,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 831,
+      "candidate_age_ms": 25.042,
+      "input_to_confirmed_decode_ms": 92.04691700870171,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 75.50179201643914,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 71,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.14583302289248,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 72,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.509374985005707,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 837,
+      "candidate_age_ms": 22.023,
+      "input_to_confirmed_decode_ms": 92.03383303247392,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 78.52445804746822,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 73,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.37095897179097,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 840,
+      "candidate_age_ms": 21.832,
+      "input_to_confirmed_decode_ms": 93.1325419805944,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 79.76158300880343,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 74,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.549875002354383,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 843,
+      "candidate_age_ms": 22.026,
+      "input_to_confirmed_decode_ms": 87.2170000220649,
+      "input_to_confirmed_presentation_ms": 126.92858400987461,
+      "preview_ready_ahead_of_decode_ms": 73.66712501971051,
+      "preview_presentation_ahead_of_confirmed_ms": 100.60883400728926
+    },
+    {
+      "seq": 75,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 17.114791029598564,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 846,
+      "candidate_age_ms": 24.55,
+      "input_to_confirmed_decode_ms": 91.60737501224503,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 74.49258398264647,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 76,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 86.72900003148243,
+      "input_to_confirmed_presentation_ms": 126.0440000332892,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 77,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 18.010957981459796,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 852,
+      "candidate_age_ms": 27.038,
+      "input_to_confirmed_decode_ms": 92.09770796587691,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 74.08674998441711,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 78,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.11804200801998,
+      "input_to_confirmed_presentation_ms": 126.37766700936481,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 79,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 18.501584010664374,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 858,
+      "candidate_age_ms": 26.993,
+      "input_to_confirmed_decode_ms": 86.97574998950586,
+      "input_to_confirmed_presentation_ms": 127.08762497641146,
+      "preview_ready_ahead_of_decode_ms": 68.47416597884148,
+      "preview_presentation_ahead_of_confirmed_ms": 100.67820799304172
+    },
+    {
+      "seq": 80,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 24.92720796726644,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 861,
+      "candidate_age_ms": 33.336,
+      "input_to_confirmed_decode_ms": 92.17520797392353,
+      "input_to_confirmed_presentation_ms": 127.04024999402463,
+      "preview_ready_ahead_of_decode_ms": 67.2480000066571,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 81,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.24599996721372,
+      "input_to_confirmed_presentation_ms": 126.14050001138821,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 82,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 26.265833992511034,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 867,
+      "candidate_age_ms": 34.729,
+      "input_to_confirmed_decode_ms": 92.1063749701716,
+      "input_to_confirmed_presentation_ms": 126.80112494854257,
+      "preview_ready_ahead_of_decode_ms": 65.84054097766057,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 83,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 25.754874979611486,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 870,
+      "candidate_age_ms": 34.068,
+      "input_to_confirmed_decode_ms": 92.1089579933323,
+      "input_to_confirmed_presentation_ms": 127.03149998560548,
+      "preview_ready_ahead_of_decode_ms": 66.35408301372081,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 84,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 25.55158396717161,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 873,
+      "candidate_age_ms": 33.97,
+      "input_to_confirmed_decode_ms": 87.66045898664743,
+      "input_to_confirmed_presentation_ms": 126.79224996827543,
+      "preview_ready_ahead_of_decode_ms": 62.10887501947582,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 85,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 26.336750015616417,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 876,
+      "candidate_age_ms": 34.757,
+      "input_to_confirmed_decode_ms": 86.30954200634733,
+      "input_to_confirmed_presentation_ms": 126.73337501473725,
+      "preview_ready_ahead_of_decode_ms": 59.97279199073091,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 86,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.1760000162758,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 87,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 86.6539579583332,
+      "input_to_confirmed_presentation_ms": 125.84695796249434,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 88,
+      "buttons": [
+        16
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 17.366834043059498,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 885,
+      "candidate_age_ms": 25.879,
+      "input_to_confirmed_decode_ms": 86.07770904200152,
+      "input_to_confirmed_presentation_ms": 126.74945901380852,
+      "preview_ready_ahead_of_decode_ms": 68.71087499894202,
+      "preview_presentation_ahead_of_confirmed_ms": 100.36699997726828
+    },
+    {
+      "seq": 89,
+      "buttons": [
+        16
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 85.13699995819479,
+      "input_to_confirmed_presentation_ms": 125.9103330085054,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 90,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 85.6745420023799,
+      "input_to_confirmed_presentation_ms": 125.7754170219414,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 91,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 85.4773330502212,
+      "input_to_confirmed_presentation_ms": 125.96983299590647,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 92,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.25320799648762,
+      "input_to_confirmed_presentation_ms": 126.00762501824647,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 93,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.15929098334163,
+      "input_to_confirmed_presentation_ms": 125.8643749752082,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 94,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 26.335291971918195,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 903,
+      "candidate_age_ms": 34.663,
+      "input_to_confirmed_decode_ms": 86.71883400529623,
+      "input_to_confirmed_presentation_ms": 126.76675000693649,
+      "preview_ready_ahead_of_decode_ms": 60.383542033378035,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 95,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 26.213166012894362,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 906,
+      "candidate_age_ms": 34.599,
+      "input_to_confirmed_decode_ms": 87.08379097515717,
+      "input_to_confirmed_presentation_ms": 126.76441599614918,
+      "preview_ready_ahead_of_decode_ms": 60.87062496226281,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 96,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 85.12895798776299,
+      "input_to_confirmed_presentation_ms": 126.53466599294916,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 97,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.23916603857651,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 98,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.17570798844099,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 99,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.476875028572977,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 918,
+      "candidate_age_ms": 21.934,
+      "input_to_confirmed_decode_ms": 92.02691598329693,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 78.55004095472395,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 100,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 19.383666978683323,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 921,
+      "candidate_age_ms": 27.796,
+      "input_to_confirmed_decode_ms": 92.06512500531971,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 72.68145802663639,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 101,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.296084012836218,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 924,
+      "candidate_age_ms": 21.767,
+      "input_to_confirmed_decode_ms": 86.55812504002824,
+      "input_to_confirmed_presentation_ms": 126.78358401171863,
+      "preview_ready_ahead_of_decode_ms": 73.26204102719203,
+      "preview_presentation_ahead_of_confirmed_ms": 100.50320898881182
+    },
+    {
+      "seq": 102,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.344167001079768,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 927,
+      "candidate_age_ms": 24.873,
+      "input_to_confirmed_decode_ms": 92.11849997518584,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 75.77433297410607,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 103,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 49.496290972456336,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 933,
+      "candidate_age_ms": 8.632,
+      "input_to_confirmed_decode_ms": 91.17649996187538,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 41.68020898941904,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 104,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_used",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": null,
+      "candidate_seen": true,
+      "candidate_tick": 933,
+      "candidate_age_ms": 8.6941669578664,
+      "input_to_confirmed_decode_ms": 91.87904204009101,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 105,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.220374996308237,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 936,
+      "candidate_age_ms": 21.731,
+      "input_to_confirmed_decode_ms": 91.96329198312014,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 78.7429169868119,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 106,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.326333020813763,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 939,
+      "candidate_age_ms": 21.781,
+      "input_to_confirmed_decode_ms": 86.9230410316959,
+      "input_to_confirmed_presentation_ms": 126.69216602807865,
+      "preview_ready_ahead_of_decode_ms": 73.59670801088214,
+      "preview_presentation_ahead_of_confirmed_ms": 100.31624999828637
+    },
+    {
+      "seq": 107,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.662291018292308,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 942,
+      "candidate_age_ms": 25.189,
+      "input_to_confirmed_decode_ms": 92.14004100067541,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 75.4777499823831,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 108,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": false,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": 91.21291601331905,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 109,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.34512501489371,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 948,
+      "candidate_age_ms": 21.799,
+      "input_to_confirmed_decode_ms": 92.0314589748159,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 78.6863339599222,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 110,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 17.80375000089407,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 951,
+      "candidate_age_ms": 26.188,
+      "input_to_confirmed_decode_ms": 92.07391599193215,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 74.27016599103808,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 111,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 13.267041009385139,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 954,
+      "candidate_age_ms": 21.739,
+      "input_to_confirmed_decode_ms": 86.87320799799636,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": 73.60616698861122,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 112,
+      "buttons": [
+        32
+      ],
+      "outcome": "ready",
+      "input_to_preview_ready_ms": 16.57887495821342,
+      "last_attempt": "ready",
+      "candidate_seen": true,
+      "candidate_tick": 957,
+      "candidate_age_ms": 25.084,
+      "input_to_confirmed_decode_ms": null,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    },
+    {
+      "seq": 113,
+      "buttons": [
+        32
+      ],
+      "outcome": "candidate_not_received",
+      "input_to_preview_ready_ms": null,
+      "last_attempt": "candidate_not_received",
+      "candidate_seen": null,
+      "candidate_tick": null,
+      "candidate_age_ms": null,
+      "input_to_confirmed_decode_ms": null,
+      "input_to_confirmed_presentation_ms": null,
+      "preview_ready_ahead_of_decode_ms": null,
+      "preview_presentation_ahead_of_confirmed_ms": null
+    }
+  ],
+  "preview_ready_ahead_of_confirmed_decode_ms": {
+    "count": 82,
+    "p50": 78.7429169868119,
+    "p95": 92.12924999883398,
+    "p99": 225.94166599446908,
+    "max": 225.94166599446908
+  },
+  "preview_presentation_ahead_of_confirmed_ms": {
+    "count": 24,
+    "p50": 100.36699997726828,
+    "p95": 100.96412495477125,
+    "p99": 101.40929097542539,
+    "max": 101.40929097542539
+  },
+  "input_to_decode_ms": {
+    "count": 111,
+    "p50": 92.00891596265137,
+    "p95": 93.1325419805944,
+    "p99": 96.20825003366917,
+    "max": 254.15587500901893
+  },
+  "input_to_presentation_ms": {
+    "count": 45,
+    "p50": 126.77195796277374,
+    "p95": 127.60691699804738,
+    "p99": 334.3946250388399,
+    "max": 334.3946250388399
+  },
+  "received_frames": 404,
+  "decoded_frames": 119,
+  "presented_frames": 110,
+  "decoded_fps": 19.716064645433033,
+  "presented_fps": 18.22493370586247,
+  "application_kbit_s": 2227.110756951427,
+  "presentation_interval_ms": {
+    "count": 109,
+    "p50": 50.21529097575694,
+    "p95": 51.20020802132785,
+    "p99": 53.06400003610179,
+    "max": 55.75991596560925
+  },
+  "decode_time_ms": {
+    "count": 119,
+    "p50": 0.10004098294302821,
+    "p95": 0.21399999968707561,
+    "p99": 0.5482499836944044,
+    "max": 223.9629999967292
+  },
+  "stall_threshold_ms": 100.0,
+  "stall_count": 0,
+  "stall_excess_ms": 0,
+  "first_presentation_ms": 490.5460409936495,
+  "complete": true,
+  "end_reason": "duration"
+}

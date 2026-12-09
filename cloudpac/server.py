@@ -29,6 +29,7 @@ from .preview import encode_patch
 from .protocol import (
     FLAG_PREVIEW_ALIAS,
     FLAG_PREVIEW_PATH,
+    FLAG_PREVIEW_REBASE,
     FLAG_SPECULATIVE,
     MSG_BYE,
     MSG_FEEDBACK,
@@ -190,12 +191,14 @@ class StreamServer:
                 branches and hello.get("preview_path_v1") is True
             ) else 1
             share = self.share_previews and hello.get("preview_alias_v1") is True
+            rebase = path_depth > 1 and hello.get("preview_rebase_v1") is True
             writer.write(
                 pack_hello(
                     game=self.game_name, width=source.width, height=source.height,
                     fps=fps, input_fps=fps / stride, display_fps=fps / stride, frame_stride=stride,
                     codec=CODEC_ID, controls=catalog.to_json(),
                     preview_buttons=branches, preview_alias_v1=share,
+                    preview_rebase_v1=rebase,
                     preview_path_depth=path_depth, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, input_tick=True, timed_input_v1=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
@@ -204,7 +207,8 @@ class StreamServer:
                 )  # fmt: skip
             )
             log.info("client connected: %s (%s, %d buttons)", peer, catalog.mode, len(catalog.buttons))
-            await self._session(reader, writer, source, stride=stride, branches=branches, share=share, path_depth=path_depth, evaluation=bool(hello.get('evaluation')))
+            await self._session(reader, writer, source, stride=stride, branches=branches, share=share,
+                                path_depth=path_depth, rebase=rebase, evaluation=bool(hello.get('evaluation')))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         finally:
@@ -215,7 +219,8 @@ class StreamServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False, path_depth=1, evaluation=False) -> None:
+    async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False,
+                       path_depth=1, rebase=False, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
         def input_status(seq, status, tick):
@@ -305,6 +310,7 @@ class StreamServer:
         frame_bytes: list[int] = []
         tick_overruns = 0
         last_bytes: int | None = None
+        last_wire_tick = None
         held_buttons = frozenset()
         applied_seq = 0
 
@@ -390,12 +396,16 @@ class StreamServer:
                     step_buttons = held_buttons | pressed_edges
                 t_emu = time.perf_counter()
                 tree_hit = False
+                promoted_branch = 0
                 if tree is not None and display_tick:
-                    rgb, tree_hit = tree.advance(source, step_buttons)
+                    keep_sent = rebase and last_wire_tick == source.tick + 1 - stride
+                    rgb, tree_hit = tree.advance(source, step_buttons, keep_sent=keep_sent)
                     if tree_hit and stride > 1 and held_buttons != step_buttons:
                         # The boundary can consume a tap that is no longer held.
                         # Its descendants assumed the tap would stay held.
                         tree.reset(source.snapshot(), rgb, source.tick)
+                    elif tree_hit and keep_sent:
+                        promoted_branch = branches.index(tuple(sorted(step_buttons))) + 1
                     tree.root_held = held_buttons
                     tree_hits += int(tree_hit)
                     tree_misses += int(not tree_hit)
@@ -452,9 +462,12 @@ class StreamServer:
                         input_seq=applied_seq,
                         server_ts=time.time(),
                         deadline_ms=decision.deadline_ms,
+                        flags=FLAG_PREVIEW_REBASE if promoted_branch else 0,
+                        branch_id=promoted_branch,
                     )
                     frame = pack_frame(header, image)
                     writer.write(frame)
+                    last_wire_tick = source.tick
                     netmon.note_frame_sent(len(frame))
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
                     remaining = _preview_byte_budget(len(frame))

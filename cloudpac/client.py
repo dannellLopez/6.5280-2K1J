@@ -34,6 +34,8 @@ from .preview import apply_patch
 from .protocol import (
     FLAG_PREVIEW_ALIAS,
     FLAG_PREVIEW_PATH,
+    FLAG_PREVIEW_REBASE,
+    FLAG_SPECULATIVE,
     MSG_BYE,
     MSG_FRAME,
     MSG_INPUT_STATUS,
@@ -168,7 +170,11 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, preview_path_v1=True, timed_input_v1=True, evaluation=bool(self._evaluation_path)))
+        self._writer.write(pack_hello(
+            client="cloudpac-client", display_fps=self.display_fps, preview_v1=True,
+            preview_alias_v1=True, preview_path_v1=True, preview_rebase_v1=True,
+            timed_input_v1=True, evaluation=bool(self._evaluation_path),
+        ))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -279,7 +285,17 @@ class StreamClient:
             self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
                                  input_seq=header.input_seq, decode_ms=(decoded_at - now) * 1000)
         self._confirmed = (header, rgb)
-        self._reconcile_paths(header)
+        if self.params.get("preview_rebase_v1"):
+            if self._rebase_paths(header, rgb):
+                # Refresh queued descendants before confirmation prunes their old base.
+                stride = self.params["frame_stride"]
+                for step in range(1, self.params["preview_path_depth"]):
+                    seq = self._target_sequences.get(header.tick + step * stride)
+                    stamp = self._pending.get(seq)
+                    if stamp is not None:
+                        self._try_path(seq, stamp)
+        else:
+            self._reconcile_paths(header)
         self._playout.confirm(self._confirmed, self._queued_preview_valid)
         self.telemetry.note_frame(now)
         with self._lock:
@@ -370,6 +386,28 @@ class StreamClient:
             window.patches = {path: payload for path, payload in window.patches.items()
                               if path[:min(depth, len(path))] == prefix[:len(path)]}
         self._last_path_confirmation = confirmed.tick
+
+    def _rebase_paths(self, confirmed, rgb) -> bool:
+        previous_tick = confirmed.tick - self.params["frame_stride"]
+        previous = self._preview_windows.get(previous_tick)
+        self._preview_windows.clear()
+        if not (confirmed.flags & FLAG_PREVIEW_REBASE) or previous is None:
+            return False
+
+        patches = {}
+        for path, (header, patch) in previous.patches.items():
+            if len(path) <= 1 or path[0] != confirmed.branch_id:
+                continue
+            suffix = path[1:]
+            flags = FLAG_SPECULATIVE | (FLAG_PREVIEW_PATH if len(suffix) > 1 else 0)
+            patches[suffix] = (replace(
+                confirmed, tick=header.tick, base_tick=confirmed.tick, branch_id=suffix[0], flags=flags,
+            ), patch)
+        if patches:
+            self._preview_windows[confirmed.tick] = PreviewWindow(confirmed, rgb, self._base_arrival, patches)
+            if self.evaluation:
+                self.evaluation.emit("preview_cache_rebased", base_tick=confirmed.tick, patches=len(patches))
+        return bool(patches)
 
     def _try_path(self, seq, stamp):
         target = self._input_targets.get(seq)

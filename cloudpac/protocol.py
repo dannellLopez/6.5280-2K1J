@@ -60,8 +60,13 @@ state, input sequence, and display deadline":
     payload count:u8, branches:u8[count], patch. The indices identify successive
     inputs from the confirmed root. The patch uses the preceding path prefix
     as its reference. The server sends that prefix first.
-    flags        bit 0: speculative, bit 1: sibling patch reference, bit 2: input path
-    branch_id    which speculative alternative (0 = the actual state)
+    With preview_rebase_v1 negotiated, a confirmed FRAME can set bit 3 and
+    identify the promoted branch in branch_id. The client keeps the previously
+    received patches below that branch, removing the first index of each path.
+    The previous confirmed frame must be exactly one display interval older.
+    flags        bit 0: speculative, bit 1: sibling patch reference, bit 2: input path,
+                 bit 3: reuse cached descendants on confirmation
+    branch_id    speculative alternative or promoted branch (0 for a fresh confirmation)
 """
 
 from __future__ import annotations
@@ -89,6 +94,7 @@ FLAG_PREVIEW_ALIAS = 0x02
 # Negotiated preview_path_v1: length, catalog indices, then the patch.
 # The patch is relative to its parent. base_tick stays the confirmed root.
 FLAG_PREVIEW_PATH = 0x04
+FLAG_PREVIEW_REBASE = 0x08
 
 
 def pack_preview_path(path: tuple[int, ...], patch: bytes) -> bytes:

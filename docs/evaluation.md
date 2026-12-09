@@ -181,7 +181,8 @@ margin. The link can sustain a bundle of up to `downlink_kbps * T / 8` bytes per
 interval. A bundle above that limit has to shrink to fit the sustained rate.
 
 `results.json` records the calibrated RTT, bulk rate, assumptions, observed
-bundle sizes, and exact input-to-flip latency and coverage. Presentation is
+bundle sizes, preview wire bytes, cached patches reused after confirmation,
+and exact input-to-flip latency and coverage. Presentation is
 timestamped after the software display flip returns, with SDL's dummy driver.
 
 ## Network control on Linux server egress
