@@ -33,9 +33,6 @@ class TreeNode:
     tick: int
     depth: int
     children: dict[tuple[int, ...], TreeNode] = field(default_factory=dict)
-    # Catalog branch_id (1-based) when this node is a direct child of root and
-    # the edge matches an advertised preview_buttons entry.
-    branch_id: int | None = None
     preview_sent: bool = False
 
 
@@ -55,7 +52,6 @@ class PredictionTree:
         if max_nodes < 1:
             raise ValueError("max_nodes must be >= 1")
         self.branches = [tuple(int(b) for b in edge) for edge in branches]
-        self._branch_id = {edge_key(edge): i + 1 for i, edge in enumerate(self.branches)}
         self.stride = stride
         self.root_held = frozenset()
         self.max_depth = int(max_depth)
@@ -80,7 +76,6 @@ class PredictionTree:
         source,
         buttons: Sequence[int] | frozenset[int],
         *,
-        render: bool = True,
         keep_sent: bool = False,
     ) -> tuple[np.ndarray, bool]:
         """Apply authoritative input: promote a warm child or step cold.
@@ -90,9 +85,7 @@ class PredictionTree:
         """
         if self.root is None:
             source.step(buttons)
-            rgb = source.render() if render else None
-            if rgb is None:
-                rgb = source.render()
+            rgb = source.render()
             self.reset(source.snapshot(), rgb, source.tick)
             return self.root.rgb, False
 
@@ -134,7 +127,6 @@ class PredictionTree:
         order: Sequence[int] | None = None,
         budget_ms: float,
         cutoff: float,
-        max_new: int | None = None,
     ) -> dict:
         """BFS-expand missing children until time/node budget is exhausted.
 
@@ -151,7 +143,6 @@ class PredictionTree:
             "attempted": 0,
             "expanded": 0,
             "stop_reason": "all_branches",
-            "new_nodes": [],  # TreeNode list expanded this call
         }
         if self.root is None or budget_ms <= 0:
             result["stop_reason"] = "compute_budget_disabled"
@@ -176,12 +167,10 @@ class PredictionTree:
                 rgb=np.ascontiguousarray(rgb).copy(),
                 tick=tick_i,
                 depth=parent.depth + 1,
-                branch_id=(self._branch_id.get(key) if parent.depth == 0 else None),
             )
             parent.children[key] = child
             self.nodes += 1
             result["expanded"] += 1
-            result["new_nodes"].append(child)
             result["branch_ms"].append(branch_ms)
 
         try:
@@ -198,8 +187,6 @@ class PredictionTree:
                 missing: list[tuple[int, ...]] = []
                 for index in indices:
                     if self.nodes + len(missing) >= self.max_nodes:
-                        break
-                    if max_new is not None and result["expanded"] + len(missing) >= max_new:
                         break
                     edge = self.branches[index]
                     key = edge_key(edge)
@@ -238,9 +225,6 @@ class PredictionTree:
                         if self.nodes >= self.max_nodes:
                             result["stop_reason"] = "node_cap"
                             return result
-                        if max_new is not None and result["expanded"] >= max_new:
-                            result["stop_reason"] = "max_new"
-                            return result
                         attach(parent, key, snap, rgb, tick, per)
                 else:
                     for edge in missing:
@@ -251,9 +235,6 @@ class PredictionTree:
                             return result
                         if self.nodes >= self.max_nodes:
                             result["stop_reason"] = "node_cap"
-                            return result
-                        if max_new is not None and result["expanded"] >= max_new:
-                            result["stop_reason"] = "max_new"
                             return result
                         one_started = time.perf_counter()
                         source.restore(prefix)
@@ -269,9 +250,6 @@ class PredictionTree:
                             (time.perf_counter() - one_started) * 1000.0,
                         )
                 frontier.extend(parent.children.values())
-                if max_new is not None and result["expanded"] >= max_new:
-                    result["stop_reason"] = "max_new"
-                    break
                 if self.nodes >= self.max_nodes:
                     result["stop_reason"] = "node_cap"
                     break
@@ -281,14 +259,6 @@ class PredictionTree:
                 result["stop_reason"] = "all_branches"
             result["work_ms"] = (time.perf_counter() - started) * 1000.0
         return result
-
-    def depth1_children(self) -> list[TreeNode]:
-        if self.root is None:
-            return []
-        # Stable order by advertised branch_id when present.
-        kids = list(self.root.children.values())
-        kids.sort(key=lambda n: (n.branch_id is None, n.branch_id or 0, n.edge))
-        return kids
 
     def _fully_expanded(self) -> bool:
         if self.root is None:
@@ -309,10 +279,7 @@ class PredictionTree:
         # A client that can rebase its cache already has the sent descendants.
         if not keep_sent or depth == 0:
             node.preview_sent = False
-        if depth == 0:
-            node.branch_id = None
         for child in node.children.values():
-            child.branch_id = self._branch_id.get(child.edge) if depth == 0 else None
             self._redepth(child, depth + 1, keep_sent)
 
     def _count(self, node: TreeNode) -> int:

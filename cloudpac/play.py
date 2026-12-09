@@ -135,8 +135,6 @@ def main() -> None:
                    help="parallel mGBA workers for speculative tree expansion")
     p.add_argument("--preview-deadline-margin-ms", type=float, default=None,
                    help="reserve before each display-frame deadline")
-    p.add_argument("--preview-network-headroom-fraction", type=float, default=None,
-                   help="fraction of measured link headroom available to previews")
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=int, default=None)
     p.add_argument("--keyframe-interval", type=int, default=None,
@@ -198,8 +196,6 @@ def main() -> None:
         server_args += ["--tree-workers", str(args.tree_workers)]
     if args.preview_deadline_margin_ms is not None:
         server_args += ["--preview-deadline-margin-ms", str(args.preview_deadline_margin_ms)]
-    if args.preview_network_headroom_fraction is not None:
-        server_args += ["--preview-network-headroom-fraction", str(args.preview_network_headroom_fraction)]
     if args.quality is not None:
         server_args += ["--quality", str(args.quality)]
     if args.keyframe_interval is not None:

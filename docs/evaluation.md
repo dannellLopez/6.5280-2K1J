@@ -68,15 +68,14 @@ Compare modes using
 the same trace, network profile, ROM, frame rate, and machine configuration.
 Run one client at a time. Alternate mode order across repeated experiments.
 
-When speculation is enabled, the server limits preview computation to a
-fraction of each tick (`--preview-compute-budget-fraction`, default 0.4) and
-reserves a margin before the next authoritative tick
-(`--preview-deadline-margin-ms`, default 1). Its periodic logs separate
+The server limits preview computation to a fraction of each display interval
+(`--preview-compute-budget-fraction`, default 0.25 on the CLI) and reserves a
+margin before the next display frame (`--preview-deadline-margin-ms`, default
+1 ms). Its periodic logs separate
 `base_work_ms`, `preview_ms`, and `preview_branch_ms`, and include preview stop
-reasons and tick overruns. `--scheduler minimal` adapts to network queue/loss;
-it does not budget CPU. Preview bytes use 90% of measured link headroom by
-default (`--preview-network-headroom-fraction`); a configured
-`--stream-budget-kbps` adds a separate per-tick ceiling.
+reasons and tick overruns. `--scheduler minimal` adapts to the network queue.
+With `--stream-budget-kbps`, the server deducts confirmed-frame bytes from the
+per-interval budget before admitting previews.
 
 Regenerate reports from any collection of logs:
 

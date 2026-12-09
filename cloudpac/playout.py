@@ -22,8 +22,7 @@ class Preview:
 
 
 class PlayoutBuffer:
-    def __init__(self, stride: int, capacity: int = 4):
-        self._stride = stride
+    def __init__(self, capacity: int = 4):
         self._capacity = capacity
         self._confirmed: deque[Frame] = deque(maxlen=capacity)
         self._previews: dict[int, Preview] = {}

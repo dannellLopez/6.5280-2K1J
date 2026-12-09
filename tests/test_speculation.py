@@ -11,11 +11,22 @@ import pytest
 from cloudpac.client import StreamClient
 from cloudpac.codec import StreamCodec, encode_frame
 from cloudpac.netmon import NetworkMonitor
-from cloudpac.playout import PlayoutBuffer
 from cloudpac.preview import apply_patch, encode_patch
 from cloudpac.protocol import FLAG_SPECULATIVE, FrameHeader, unpack_frame
 from cloudpac.server import StreamServer
 from cloudpac.sources.stub_pacman import StubPacman
+from cloudpac.spectree import PredictionTree
+
+
+def emit_previews(tree, game, writer, base, quality, *, base_rgb=None, order=None, **kwargs):
+    if tree.root is None:
+        rgb = game.render() if base_rgb is None else base_rgb
+        tree.reset(game.snapshot(), rgb, base.tick)
+    cutoff = time.monotonic() + 5
+    tree.expand(game, order=order, budget_ms=5000, cutoff=cutoff)
+    asyncio.run(StreamServer._send_tree_previews(
+        tree, writer, NetworkMonitor(65536), base, quality, cutoff, order=order, **kwargs,
+    ))
 
 
 def test_branches_share_one_root_and_restore_on_failure(monkeypatch):
@@ -27,12 +38,10 @@ def test_branches_share_one_root_and_restore_on_failure(monkeypatch):
     base = FrameHeader(game.tick, game.tick, 1, time.time(), 100)
     writer = Mock()
     writer.transport.get_write_buffer_size.return_value = 0
-    server = StreamServer(StubPacman)
     branches = [(1,), (2,), ()]
 
     def generate():
-        asyncio.run(server._send_previews(game, writer, NetworkMonitor(65536), branches,
-                                          base, 70, time.monotonic() + 10, rgb))
+        emit_previews(PredictionTree(branches=branches, max_depth=1), game, writer, base, 70)
 
     generate()
     assert game.snapshot() == root
@@ -58,13 +67,10 @@ def test_probability_order_sends_likely_branch_first():
     base = FrameHeader(game.tick, game.tick, 0, time.time(), 100)
     writer = Mock()
     writer.transport.get_write_buffer_size.return_value = 0
-    server = StreamServer(StubPacman, preview_order="probability")
     branches = [(1,), (2,), (3,), ()]
     # Prefer catalog index 2 -> button 3.
-    asyncio.run(server._send_previews(
-        game, writer, NetworkMonitor(65536), branches, base, 70,
-        time.monotonic() + 10, rgb, order=[2, 0, 1, 3],
-    ))
+    emit_previews(PredictionTree(branches=branches, max_depth=1), game, writer, base, 70,
+                  base_rgb=rgb, order=[2, 0, 1, 3])
     first, _ = unpack_frame(writer.write.call_args_list[0].args[0][5:])
     assert first.branch_id == 3
     assert [unpack_frame(c.args[0][5:])[0].branch_id for c in writer.write.call_args_list] == [3, 1, 2, 4]
@@ -148,9 +154,8 @@ def test_shared_patch_and_budget_admission():
     writer = Mock()
     writer.transport.get_write_buffer_size.return_value = 0
     branches = ((7,), (8,))
-    args = (game, writer, NetworkMonitor(65536), branches, base, 80,
-            time.monotonic() + 10, base_rgb)
-    asyncio.run(StreamServer._send_previews(*args, share=True))
+    args = (game, writer, base, 80)
+    emit_previews(PredictionTree(branches=branches, max_depth=1), *args, base_rgb=base_rgb, share=True)
     original, alias = [call.args[0] for call in writer.write.call_args_list]
     assert len(alias) < len(original)
     client = StreamClient('unused', playout_lead=1)
@@ -165,7 +170,8 @@ def test_shared_patch_and_budget_admission():
     shown = client._playout.next_frame()
     assert shown[0].branch_id == 2 and shown[1].min() > 250
     writer.reset_mock()
-    asyncio.run(StreamServer._send_previews(*args, share=True, remaining=len(original) - 1))
+    emit_previews(PredictionTree(branches=branches, max_depth=1), *args,
+                  base_rgb=base_rgb, share=True, remaining=len(original) - 1)
     writer.write.assert_not_called()
 
 
@@ -178,7 +184,6 @@ def test_preview_path_follows_input_history_through_confirmation():
     client.params.update(frame_stride=1, fps=60)
     client._writer = Mock()
     client.params.update(preview_path_depth=3, frame_stride=2, fps=60)
-    client._playout = PlayoutBuffer(2)
     client._branches = ((7,), (8,))
     base = FrameHeader(10, 10, 0, time.time(), 1000)
     rgb = np.zeros((32, 32, 3), dtype=np.uint8)
@@ -210,7 +215,6 @@ def test_preview_path_follows_input_history_through_confirmation():
 
 def test_server_sends_two_step_patches_in_path_order():
     from cloudpac.protocol import FLAG_PREVIEW_PATH, unpack_preview_path
-    from cloudpac.spectree import PredictionTree
 
     game = StubPacman()
     for _ in range(5):
@@ -219,10 +223,7 @@ def test_server_sends_two_step_patches_in_path_order():
     writer = Mock()
     writer.transport.get_write_buffer_size.return_value = 0
     tree = PredictionTree(branches=[(1,), (2,)], max_depth=2, stride=2)
-    asyncio.run(StreamServer._expand_tree_and_send(
-        tree, game, writer, NetworkMonitor(65536), base, 95, time.monotonic() + 5,
-        game.render(), max_new=4, path_depth=2,
-    ))
+    emit_previews(tree, game, writer, base, 95, path_depth=2)
     frames = [unpack_frame(call.args[0][5:]) for call in writer.write.call_args_list]
     assert len(frames) >= 3
     assert frames[0][0].tick == base.tick + 2
@@ -235,7 +236,6 @@ def test_server_sends_two_step_patches_in_path_order():
 
 def test_promoted_previews_reuse_cached_patches_without_resending():
     from cloudpac.protocol import FLAG_PREVIEW_REBASE, unpack_preview_path
-    from cloudpac.spectree import PredictionTree
 
     game = StubPacman()
     tree = PredictionTree(branches=[(1,), (2,)], max_depth=2)
@@ -245,7 +245,6 @@ def test_promoted_previews_reuse_cached_patches_without_resending():
     client._writer = Mock()
     writer = Mock()
     writer.transport.get_write_buffer_size.return_value = 0
-    netmon = NetworkMonitor(65536)
     codec = StreamCodec()
     rgb = game.render()
     base = FrameHeader(game.tick, game.tick, 0, time.time(), 1000)
@@ -253,9 +252,7 @@ def test_promoted_previews_reuse_cached_patches_without_resending():
 
     def expand_and_deliver(base):
         writer.reset_mock()
-        asyncio.run(StreamServer._expand_tree_and_send(
-            tree, game, writer, netmon, base, 95, time.monotonic() + 2, game.render(), path_depth=2,
-        ))
+        emit_previews(tree, game, writer, base, 95, path_depth=2)
         frames = [unpack_frame(call.args[0][5:]) for call in writer.write.call_args_list]
         for header, payload in frames:
             client._on_frame(header, payload, len(payload))
@@ -292,7 +289,6 @@ def test_promoted_previews_reuse_cached_patches_without_resending():
 
 def test_server_receives_input_during_speculative_expansion(monkeypatch):
     from cloudpac.protocol import MSG_INPUT_STATUS, PROTO_VERSION, pack_hello, pack_input, read_message
-    from cloudpac.spectree import PredictionTree
 
     release = threading.Event()
     expand = PredictionTree.expand

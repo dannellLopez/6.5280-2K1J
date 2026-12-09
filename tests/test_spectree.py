@@ -63,18 +63,18 @@ def test_parallel_expand_hook_attaches_children():
         return out
 
     game.expand_edges_parallel = fake_parallel  # type: ignore[method-assign]
-    result = tree.expand(game, budget_ms=50_000, cutoff=time.monotonic() + 10, max_new=3)
+    result = tree.expand(game, budget_ms=50_000, cutoff=time.monotonic() + 10)
     assert result["expanded"] == 3
     assert set(tree.root.children) == {(1,), (2,), ()}
 
 
 def test_expand_completes_each_level_before_the_next():
     game = StubPacman()
-    tree = PredictionTree(branches=[(1,), (2,)], max_depth=3, max_nodes=15)
+    tree = PredictionTree(branches=[(1,), (2,)], max_depth=3, max_nodes=6)
     tree.reset(game.snapshot(), game.render(), game.tick)
-    partial = tree.expand(game, budget_ms=1000, cutoff=time.monotonic() + 2, max_new=5)
-    assert [node.depth for node in partial['new_nodes']] == [1, 1, 2, 2, 2]
+    tree.expand(game, budget_ms=1000, cutoff=time.monotonic() + 2)
+    assert tree.summary()['depths'] == {0: 1, 1: 2, 2: 3}
 
-    remainder = tree.expand(game, budget_ms=1000, cutoff=time.monotonic() + 2)
-    assert [node.depth for node in remainder['new_nodes']] == [2] + [3] * 8
+    tree.max_nodes = 15
+    tree.expand(game, budget_ms=1000, cutoff=time.monotonic() + 2)
     assert tree.summary()['depths'] == {0: 1, 1: 2, 2: 4, 3: 8}

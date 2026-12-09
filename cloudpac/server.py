@@ -89,11 +89,9 @@ class StreamServer:
         preview_order: str = "probability",
         preview_compute_budget_fraction: float = 0.4,
         preview_deadline_margin_ms: float = 1.0,
-        preview_network_headroom_fraction: float = 0.9,
         keyframe_interval: int = _KEYFRAME_INTERVAL,
         preview_tree_depth: int = 2,
         preview_tree_nodes: int | None = None,
-        tree_workers: int = 4,
     ) -> None:
         self.source_factory = source_factory
         self.host, self.port = host, port
@@ -109,27 +107,21 @@ class StreamServer:
             raise ValueError("preview compute budget fraction must be between 0 and 1")
         if preview_deadline_margin_ms < 0:
             raise ValueError("preview deadline margin must be nonnegative")
-        if not 0.0 <= preview_network_headroom_fraction <= 1.0:
-            raise ValueError("preview network headroom fraction must be between 0 and 1")
         if keyframe_interval < 0:
             raise ValueError("keyframe_interval must be nonnegative")
         if preview_tree_depth < 1:
             raise ValueError("preview_tree_depth must be >= 1")
         if preview_tree_nodes is not None and preview_tree_nodes < 1:
             raise ValueError("preview_tree_nodes must be >= 1")
-        if tree_workers < 1:
-            raise ValueError("tree_workers must be >= 1")
         self.stream_budget_kbps = stream_budget_kbps
         self.preview_compute_budget_fraction = float(preview_compute_budget_fraction)
         self.preview_deadline_margin_ms = float(preview_deadline_margin_ms)
-        self.preview_network_headroom_fraction = float(preview_network_headroom_fraction)
         self.share_previews = share_previews
         self.speculative_branches = speculative_branches
         self.preview_order = preview_order
         self.keyframe_interval = int(keyframe_interval)
         self.preview_tree_depth = int(preview_tree_depth)
         self.preview_tree_nodes = preview_tree_nodes
-        self.tree_workers = int(tree_workers)
         self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
 
@@ -562,48 +554,6 @@ class StreamServer:
         return [index for index, _prob in predictor.rank(branches)]
 
     @staticmethod
-    async def _expand_tree_and_send(
-        tree: PredictionTree,
-        source,
-        writer,
-        netmon,
-        base: FrameHeader,
-        quality: int,
-        cutoff: float,
-        rgb,
-        *,
-        share: bool = False,
-        remaining: int | None = None,
-        order: list[int] | None = None,
-        budget_ms: float = float("inf"),
-        max_new: int | None = None,
-        path_depth: int = 1,
-    ) -> dict:
-        """Grow the standing tree, then send parent patches before descendants."""
-        started = time.perf_counter()
-        result = {
-            "work_ms": 0.0, "branch_ms": [], "attempted": 0,
-            "sent": 0, "expanded": 0, "stop_reason": "all_branches",
-        }
-        if budget_ms <= 0:
-            result["stop_reason"] = "compute_budget_disabled"
-            result["work_ms"] = (time.perf_counter() - started) * 1000.0
-            return result
-        if tree.root is None:
-            tree.reset(source.snapshot(), rgb, source.tick)
-
-        result = tree.expand(source, order=order, budget_ms=budget_ms, cutoff=cutoff, max_new=max_new)
-        sent, stop = await StreamServer._send_tree_previews(
-            tree, writer, netmon, base, quality, cutoff,
-            share=share, remaining=remaining, order=order, path_depth=path_depth,
-        )
-        result["sent"] = sent
-        if stop != "all_branches":
-            result["stop_reason"] = stop
-        result["work_ms"] = (time.perf_counter() - started) * 1000.0
-        return result
-
-    @staticmethod
     async def _send_tree_previews(
         tree, writer, netmon, base, quality, cutoff, *, share=False, remaining=None,
         order=None, path_depth=1, active=lambda: True,
@@ -680,28 +630,6 @@ class StreamServer:
 
         return sent, stop
 
-    @staticmethod
-    async def _send_previews(
-        source, writer, netmon, branches, base, quality, cutoff, rgb, *,
-        share=False, remaining=None, order: list[int] | None = None,
-        budget_ms: float = float("inf"), estimated_branch_ms: float = 0.0,
-        estimated_work_ms: float = 0.0,
-    ):
-        """Test/helper wrapper: one-shot depth-1 tree expand + send."""
-        del estimated_branch_ms, estimated_work_ms
-        tree = PredictionTree(branches=branches, max_depth=1, max_nodes=max(1, len(branches) + 1))
-        tick = getattr(source, "tick", base.tick)
-        try:
-            tick = int(tick)
-        except (TypeError, ValueError):
-            tick = int(base.tick)
-        tree.reset(source.snapshot(), rgb, tick)
-        return await StreamServer._expand_tree_and_send(
-            tree, source, writer, netmon, base, quality, cutoff, rgb,
-            share=share, remaining=remaining, order=order, budget_ms=budget_ms,
-            max_new=None,
-        )
-
 
 def _p50(values: list[float] | list[int]) -> float | int | None:
     if not values:
@@ -744,8 +672,6 @@ def main() -> None:
                    help="parallel mGBA worker processes for speculative tree expansion (default 4)")
     p.add_argument("--preview-deadline-margin-ms", type=float, default=1.0,
                    help="time reserved before the next display frame (default 1 ms)")
-    p.add_argument("--preview-network-headroom-fraction", type=float, default=0.9,
-                   help="fraction of measured link headroom previews may consume (default 0.9)")
     p.add_argument("--fps", type=int, default=30, help="stub tick rate (mGBA always uses native timing)")
     p.add_argument("--quality", type=int, default=90, help="base intra quality 1-95 (scheduler may lower it)")
     p.add_argument(
@@ -763,6 +689,8 @@ def main() -> None:
     )
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
+    if args.tree_workers < 1:
+        p.error("--tree-workers must be at least 1")
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     def _source():
@@ -795,11 +723,9 @@ def main() -> None:
         preview_order=args.preview_order,
         preview_compute_budget_fraction=args.preview_compute_budget_fraction,
         preview_deadline_margin_ms=args.preview_deadline_margin_ms,
-        preview_network_headroom_fraction=args.preview_network_headroom_fraction,
         keyframe_interval=args.keyframe_interval,
         preview_tree_depth=args.preview_tree_depth,
         preview_tree_nodes=args.preview_tree_nodes,
-        tree_workers=args.tree_workers,
     )
 
     async def run() -> None:

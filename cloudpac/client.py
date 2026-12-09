@@ -152,7 +152,7 @@ class StreamClient:
         self._t0 = time.monotonic()
         self.closed: asyncio.Event | None = None  # created in connect()
         self._video = StreamCodec()
-        self._playout = PlayoutBuffer(1)
+        self._playout = PlayoutBuffer()
 
     async def connect(self, timeout: float = 10.0) -> dict:
         self._loop = asyncio.get_running_loop()
@@ -202,7 +202,7 @@ class StreamClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise ConnectionError(f"server HELLO has no usable controls catalog ({exc})") from exc
         self._branches = tuple(tuple(ids) for ids in self.params.get("preview_buttons", []))
-        self._playout = PlayoutBuffer(self.params.get("frame_stride", 1))
+        self._playout = PlayoutBuffer()
         self._confirmed = None
         self._preview_windows.clear()
         self._input_history.clear()

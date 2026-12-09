@@ -13,7 +13,7 @@ def frame(tick, seq, *, base=None):
 
 
 def test_later_preview_cannot_displace_queued_confirmed_input():
-    playout = PlayoutBuffer(stride=3)
+    playout = PlayoutBuffer()
     playout.confirm(frame(672, 22), lambda _: True)
     assert playout.next_frame()[0].tick == 672
     playout.schedule(675, time.monotonic() - 1, changed_seq=23)
@@ -31,7 +31,7 @@ def test_later_preview_cannot_displace_queued_confirmed_input():
 
 
 def test_confirmed_frame_wins_and_late_confirmation_cannot_rewind():
-    playout = PlayoutBuffer(stride=3)
+    playout = PlayoutBuffer()
     playout.confirm(frame(9, 1), lambda _: True)
     assert playout.next_frame()[0].tick == 9
     playout.preview(frame(12, 2, base=9), time.monotonic() + 1, (1,))
@@ -46,7 +46,7 @@ def test_confirmed_frame_wins_and_late_confirmation_cannot_rewind():
 
 
 def test_invalid_or_expired_preview_yields_to_confirmation():
-    playout = PlayoutBuffer(stride=3)
+    playout = PlayoutBuffer()
     playout.confirm(frame(9, 1), lambda _: True)
     assert playout.next_frame()[0].tick == 9
     playout.preview(frame(12, 2, base=9), time.monotonic() - 1, (1,))
@@ -60,7 +60,7 @@ def test_invalid_or_expired_preview_yields_to_confirmation():
 
 
 def test_deadline_selects_the_target_preview_without_drifting_after_a_miss():
-    playout = PlayoutBuffer(stride=3)
+    playout = PlayoutBuffer()
     playout.confirm(frame(9, 1), lambda _: True)
     assert playout.next_frame()[0].tick == 9
 
@@ -83,7 +83,7 @@ def test_deadline_selects_the_target_preview_without_drifting_after_a_miss():
 
 
 def test_missed_change_gets_a_flip_before_a_later_preview():
-    playout = PlayoutBuffer(stride=3)
+    playout = PlayoutBuffer()
     playout.confirm(frame(9, 1), lambda _: True)
     assert playout.next_frame()[0].tick == 9
     past = time.monotonic() - 1
