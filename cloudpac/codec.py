@@ -86,6 +86,8 @@ def _native_library() -> ctypes.CDLL:
     lib.intra_isa.restype = ctypes.c_char_p
     lib.intra_stream_create.argtypes = [ctypes.c_int]
     lib.intra_stream_create.restype = ctypes.c_void_p
+    lib.intra_stream_set_palette.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.intra_stream_set_palette.restype = None
     lib.intra_stream_destroy.argtypes = [ctypes.c_void_p]
     lib.intra_stream_encode.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -181,12 +183,14 @@ def decode_frame(data: bytes) -> np.ndarray:
 class StreamCodec:
     """Native C++ stream codec. Use one instance per direction."""
 
-    def __init__(self, *, keyframe_interval: int = _KEYFRAME_INTERVAL) -> None:
+    def __init__(self, *, keyframe_interval: int = _KEYFRAME_INTERVAL, palette: bool | None = None) -> None:
         self._handle = None
         self._lib = _native_library()
         self._handle = self._lib.intra_stream_create(max(0, int(keyframe_interval)))
         if not self._handle:
             raise RuntimeError("could not create a native intra stream")
+        if palette is not None:
+            self._lib.intra_stream_set_palette(self._handle, 1 if palette else 0)
 
     def encode(self, rgb: np.ndarray, quality: int = 95) -> bytes:
         return _encode(rgb, partial(self._lib.intra_stream_encode, self._handle), int(quality))

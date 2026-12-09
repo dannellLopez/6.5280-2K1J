@@ -1258,6 +1258,12 @@ struct Stream {
     bool have = false;
     int frame_index = 0;
     int keyframe_interval = 15;
+    bool palette_mode = false;
+    bool pal_have = false;
+    int pal_width = 0;
+    int pal_height = 0;
+    std::vector<uint8_t> pal_colors;
+    std::vector<uint8_t> pal_ref_idx;
     ~Stream() { delete enc; }
 
     void use_quality(int q, int sampling = kSampling444) {
@@ -1270,6 +1276,96 @@ struct Stream {
         quality = q;
     }
 };
+
+bool build_palette(const uint8_t* rgb, int n_pixels,
+                   const std::vector<uint8_t>* seed_colors,
+                   std::vector<uint8_t>& out_colors,
+                   std::vector<uint8_t>& out_idx) {
+    uint32_t keys[1024];
+    uint8_t vals[1024];
+    std::memset(keys, 0xFF, sizeof(keys));
+    out_colors.clear();
+    int num_colors = 0;
+
+    if (seed_colors != nullptr) {
+        int seed_count = static_cast<int>(seed_colors->size() / 3);
+        if (seed_count > 256) return false;
+        out_colors.reserve(256 * 3);
+        for (int i = 0; i < seed_count; ++i) {
+            uint8_t r = (*seed_colors)[3 * i];
+            uint8_t g = (*seed_colors)[3 * i + 1];
+            uint8_t b = (*seed_colors)[3 * i + 2];
+            uint32_t key = (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+            uint32_t slot = (key * 2654435761u) >> 22;
+            while (keys[slot] != 0xFFFFFFFFu && keys[slot] != key) slot = (slot + 1u) & 1023u;
+            if (keys[slot] == 0xFFFFFFFFu) {
+                keys[slot] = key;
+                vals[slot] = static_cast<uint8_t>(num_colors++);
+                out_colors.push_back(r);
+                out_colors.push_back(g);
+                out_colors.push_back(b);
+            }
+        }
+    }
+
+    out_idx.resize(static_cast<size_t>(n_pixels));
+    for (int i = 0; i < n_pixels; ++i) {
+        uint8_t r = rgb[3 * i];
+        uint8_t g = rgb[3 * i + 1];
+        uint8_t b = rgb[3 * i + 2];
+        uint32_t key = (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+        uint32_t slot = (key * 2654435761u) >> 22;
+        while (keys[slot] != 0xFFFFFFFFu && keys[slot] != key) slot = (slot + 1u) & 1023u;
+        if (keys[slot] == 0xFFFFFFFFu) {
+            if (num_colors == 256) return false;
+            keys[slot] = key;
+            vals[slot] = static_cast<uint8_t>(num_colors++);
+            out_colors.push_back(r);
+            out_colors.push_back(g);
+            out_colors.push_back(b);
+        }
+        out_idx[static_cast<size_t>(i)] = vals[slot];
+    }
+    return num_colors >= 1;
+}
+
+int decode_palette_frame(const uint8_t* data, int data_len, int w, int h, bool is_inter,
+                         std::vector<uint8_t>* ref_idx, uint8_t* rgb) {
+    if (data_len < 12) return -1;
+    int num_colors = static_cast<int>(data[11]) + 1;
+    int pal_bytes = num_colors * 3;
+    if (data_len < 12 + pal_bytes) return -1;
+    const uint8_t* pal = data + 12;
+    const int n_pixels = w * h;
+    std::vector<uint8_t> buf(static_cast<size_t>(n_pixels));
+    uLongf decoded_size = static_cast<uLongf>(n_pixels);
+    if (uncompress(buf.data(), &decoded_size, data + 12 + pal_bytes,
+                   static_cast<uLong>(data_len - 12 - pal_bytes)) != Z_OK
+        || static_cast<int>(decoded_size) != n_pixels) {
+        return -1;
+    }
+    if (is_inter) {
+        if (!ref_idx || static_cast<int>(ref_idx->size()) != n_pixels) return -1;
+        for (int i = 0; i < n_pixels; ++i) {
+            uint8_t c = (*ref_idx)[static_cast<size_t>(i)] ^ buf[static_cast<size_t>(i)];
+            if (c >= num_colors) return -1;
+            (*ref_idx)[static_cast<size_t>(i)] = c;
+            rgb[3 * i] = pal[3 * c];
+            rgb[3 * i + 1] = pal[3 * c + 1];
+            rgb[3 * i + 2] = pal[3 * c + 2];
+        }
+    } else {
+        for (int i = 0; i < n_pixels; ++i) {
+            uint8_t c = buf[static_cast<size_t>(i)];
+            if (c >= num_colors) return -1;
+            rgb[3 * i] = pal[3 * c];
+            rgb[3 * i + 1] = pal[3 * c + 1];
+            rgb[3 * i + 2] = pal[3 * c + 2];
+        }
+        if (ref_idx) *ref_idx = std::move(buf);
+    }
+    return n_pixels * 3;
+}
 
 struct NativeCodec {
     Pool* pool = nullptr;
@@ -1375,6 +1471,13 @@ INTRA_EXPORT int intra_decode(const uint8_t* data, int data_len, uint8_t* rgb, i
             *height = h;
             return expected;
         }
+        if (data[4] == 6) {
+            int decoded_bytes = intra::decode_palette_frame(data, data_len, w, h, false, nullptr, rgb);
+            if (decoded_bytes < 0) return -1;
+            *width = w;
+            *height = h;
+            return decoded_bytes;
+        }
         intra::native_prepare(data[6], data[5]);
         std::vector<uint8_t> decoded;
         intra::decode_f32(*intra::native_codec().enc, data, data_len, decoded);
@@ -1398,11 +1501,20 @@ INTRA_EXPORT intra_stream* intra_stream_create(int keyframe_interval) {
         intra::native_prepare(80);
         auto* stream = new intra::Stream();
         stream->keyframe_interval = keyframe_interval < 0 ? 0 : keyframe_interval;
+        if (const char* env = std::getenv("INTRA_PALETTE")) {
+            stream->palette_mode = (std::atoi(env) != 0);
+        }
         stream->use_quality(80);
         return reinterpret_cast<intra_stream*>(stream);
     } catch (const std::exception&) {
         return nullptr;
     }
+}
+
+INTRA_EXPORT void intra_stream_set_palette(intra_stream* handle, int enabled) {
+    if (!handle) return;
+    auto* stream = reinterpret_cast<intra::Stream*>(handle);
+    stream->palette_mode = (enabled != 0);
 }
 
 INTRA_EXPORT void intra_stream_destroy(intra_stream* stream) {
@@ -1426,6 +1538,63 @@ INTRA_EXPORT int intra_stream_encode(intra_stream* handle, const uint8_t* rgb, i
             force_intra = true;
         } else if (stream->keyframe_interval > 1) {
             force_intra = (stream->frame_index % stream->keyframe_interval) == 0;
+        }
+
+        if (stream->palette_mode) {
+            const int n_pixels = width * height;
+            bool can_inter = !force_intra && stream->pal_have
+                && stream->pal_width == width && stream->pal_height == height
+                && static_cast<int>(stream->pal_ref_idx.size()) == n_pixels;
+            std::vector<uint8_t> colors;
+            std::vector<uint8_t> idx;
+            bool ok = false;
+            if (can_inter) {
+                ok = intra::build_palette(rgb, n_pixels, &stream->pal_colors, colors, idx);
+                if (!ok) {
+                    can_inter = false;
+                    ok = intra::build_palette(rgb, n_pixels, nullptr, colors, idx);
+                }
+            } else {
+                ok = intra::build_palette(rgb, n_pixels, nullptr, colors, idx);
+            }
+            if (ok) {
+                const int num_colors = static_cast<int>(colors.size() / 3);
+                const int prefix = 12 + num_colors * 3;
+                if (prefix >= out_cap) return -1;
+                const uint8_t version = can_inter ? 7 : 6;
+                out[0] = 'C'; out[1] = 'P'; out[2] = 'A'; out[3] = 'C';
+                out[4] = version;
+                out[5] = intra::kSampling444;
+                out[6] = 95;
+                out[7] = static_cast<uint8_t>(width >> 8);
+                out[8] = static_cast<uint8_t>(width & 255);
+                out[9] = static_cast<uint8_t>(height >> 8);
+                out[10] = static_cast<uint8_t>(height & 255);
+                out[11] = static_cast<uint8_t>(num_colors - 1);
+                std::memcpy(out + 12, colors.data(), colors.size());
+
+                const uint8_t* src_buf = idx.data();
+                std::vector<uint8_t> delta;
+                if (can_inter) {
+                    delta.resize(static_cast<size_t>(n_pixels));
+                    for (int i = 0; i < n_pixels; ++i) {
+                        delta[static_cast<size_t>(i)] =
+                            idx[static_cast<size_t>(i)] ^ stream->pal_ref_idx[static_cast<size_t>(i)];
+                    }
+                    src_buf = delta.data();
+                }
+                uLongf payload_size = static_cast<uLongf>(out_cap - prefix);
+                if (compress2(out + prefix, &payload_size, src_buf, static_cast<uLong>(n_pixels), 1) == Z_OK) {
+                    stream->pal_have = true;
+                    stream->pal_width = width;
+                    stream->pal_height = height;
+                    stream->pal_colors = std::move(colors);
+                    stream->pal_ref_idx = std::move(idx);
+                    stream->have = false;
+                    return prefix + static_cast<int>(payload_size);
+                }
+            }
+            stream->pal_have = false;
         }
         const bool have_ref = !force_intra && stream->have && stream->width == width && stream->height == height
             && stream->ref_quality == q && static_cast<int>(stream->ref.size()) == blocks * 64;
@@ -1504,9 +1673,24 @@ INTRA_EXPORT int intra_stream_decode(intra_stream* handle, const uint8_t* data, 
         int version = data[4];
         int w = (data[7] << 8) | data[8];
         int h = (data[9] << 8) | data[10];
-        if (w < 1 || h < 1 || version < 1 || version > 4) return -1;
+        if (w < 1 || h < 1) return -1;
         if (rgb_cap < w * h * 3) return -1;
         auto* stream = reinterpret_cast<intra::Stream*>(handle);
+        if (version == 6 || version == 7) {
+            bool is_inter = (version == 7);
+            if (is_inter && (!stream->pal_have || stream->pal_width != w || stream->pal_height != h))
+                return -1;
+            int decoded_bytes = intra::decode_palette_frame(data, data_len, w, h, is_inter, &stream->pal_ref_idx, rgb);
+            if (decoded_bytes < 0) return -1;
+            stream->pal_have = true;
+            stream->pal_width = w;
+            stream->pal_height = h;
+            stream->have = false;
+            *width = w;
+            *height = h;
+            return decoded_bytes;
+        }
+        if (version < 1 || version > 4) return -1;
         int q = data[6];
         intra::native_prepare(q, data[5]);
         stream->use_quality(q, data[5]);

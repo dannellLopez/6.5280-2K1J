@@ -10,6 +10,7 @@ Each client connection gets its own independent game session.
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import contextlib
 import logging
@@ -443,7 +444,9 @@ class StreamServer:
                     if tree is not None and tree.root is None:
                         tree.reset(source.snapshot(), rgb, source.tick)
                     t_enc = time.perf_counter()
-                    image = (encode_pixel_exact(rgb) if getattr(source, "_pixel_exact_video", False)
+                    use_palette = os.environ.get("INTRA_PALETTE") not in (None, "", "0")
+                    image = (encode_pixel_exact(rgb)
+                             if (getattr(source, "_pixel_exact_video", False) and not use_palette)
                              else video.encode(rgb, decision.quality))
                     encode_ms.append((time.perf_counter() - t_enc) * 1000.0)
                     frame_bytes.append(len(image))
