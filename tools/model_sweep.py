@@ -145,7 +145,7 @@ async def trial(args, profile, trace, path, depth):
             finally:
                 finished.set()
 
-    server = TrialServer(pacman, host="127.0.0.1", port=0, scheduler="off",
+    server = TrialServer(pacman, host="127.0.0.1", port=0, scheduler=args.scheduler,
                          speculative_branches=5 if depth else 0, preview_tree_depth=max(1, depth),
                          share_previews=True, stream_budget_kbps=profile["downlink_kbps"],
                          preview_compute_budget_fraction=.45, predictor=args.predictor,
@@ -260,7 +260,7 @@ async def main(args):
             for depth in modes if rep % 2 == 0 else reversed(modes):
                 path = args.output / f"rtt{target:g}-rate{kbps:g}-d{depth}-r{rep}.jsonl"
                 await trial(args, profile, trace, path, depth)
-                row = dict(**profile, predictor=args.predictor, preview_delta=args.preview_delta, depth=depth, repeat=rep, **measure_trial(path, profile["interval_ms"]))
+                row = dict(**profile, predictor=args.predictor, preview_delta=args.preview_delta, scheduler=args.scheduler, depth=depth, repeat=rep, **measure_trial(path, profile["interval_ms"]))
                 results.append(row)
                 (args.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
                 print(f"{path.stem}: {row['input_to_flip_p50_ms'] or 0:.1f} ms median, "
@@ -278,6 +278,8 @@ if __name__ == "__main__":
     parser.add_argument("--bundle-bytes", type=int, default=45000)
     parser.add_argument("--processing-margin-ms", type=float, default=4)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--scheduler", choices=("off", "adaptive"), default="off",
+                        help="off = fixed speculation (default, as before); adaptive = dynamic depth/branches")
     parser.add_argument("--preview-delta", action="store_true",
                         help="send previews as only the 8x8 blocks that differ from the parent")
     parser.add_argument("--predictor", choices=("markov", "pacman"), default="markov",
