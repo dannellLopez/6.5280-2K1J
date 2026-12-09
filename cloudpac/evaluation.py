@@ -13,6 +13,8 @@ import threading
 import time
 
 
+from . import DEFAULT_PLAYOUT_LEAD
+
 def distribution(values):
     values = sorted(values)
     if not values:
@@ -218,6 +220,7 @@ def main():
     run.add_argument('--output', required=True, help='new directory for this experiment')
     run.add_argument('--label', default='unspecified')
     run.add_argument('--display-fps', type=float)
+    run.add_argument('--playout-lead', type=int, choices=range(1, 9), default=DEFAULT_PLAYOUT_LEAD)
     run.add_argument('--windowed', action='store_true', help='measure presentation; otherwise decode-only headless')
     args = parser.parse_args()
     if args.command == 'run':
@@ -230,6 +233,7 @@ def main():
                    '--duration', str(args.duration), '--replay', args.replay,
                    '--evaluation', str(output / f'run-{index:03}.jsonl'), '--run-label', args.label,
                    '--windowed' if args.windowed else '--headless']
+            cmd.extend(["--playout-lead", str(args.playout_lead)])
             if args.display_fps is not None:
                 cmd.extend(["--display-fps", str(args.display_fps)])
             subprocess.run(cmd, check=True)

@@ -17,6 +17,8 @@ import sys
 import threading
 import time
 
+from . import DEFAULT_PLAYOUT_LEAD
+
 _READY = "CLOUDPAC_READY port="
 
 
@@ -103,6 +105,8 @@ def run_pair(
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--headless", action="store_true", help="client prints stats instead of opening a window")
+    p.add_argument("--playout-lead", type=int, choices=range(1, 9), default=DEFAULT_PLAYOUT_LEAD, metavar="1..8",
+                   help="target display ticks ahead of confirmation (default 2)")
     p.add_argument("--display-fps", type=float, help="video rate, e.g. 30 or 20 for GBA (default full rate)")
     p.add_argument("--windowed", action="store_true", help="open the client in a window instead of fullscreen")
     p.add_argument("--duration", type=float, default=None, help="stop the client after this many seconds")
@@ -122,7 +126,7 @@ def main() -> None:
     p.add_argument("--preview-order", choices=["probability", "roundrobin"], default=None,
                    help="pass through to the server preview ranking")
     p.add_argument("--preview-compute-budget-fraction", type=float, default=None,
-                   help="maximum per-tick fraction used for speculative preview work")
+                   help="maximum fraction of a display interval used for tree growth")
     p.add_argument("--preview-tree-depth", type=int, default=None,
                    help="max speculative input depth to precompute")
     p.add_argument("--preview-tree-nodes", type=int, default=None,
@@ -130,7 +134,7 @@ def main() -> None:
     p.add_argument("--tree-workers", type=int, default=None,
                    help="parallel mGBA workers for speculative tree expansion")
     p.add_argument("--preview-deadline-margin-ms", type=float, default=None,
-                   help="reserve before each authoritative tick deadline")
+                   help="reserve before each display-frame deadline")
     p.add_argument("--preview-network-headroom-fraction", type=float, default=None,
                    help="fraction of measured link headroom available to previews")
     p.add_argument("--fps", type=int, default=None)
@@ -143,6 +147,7 @@ def main() -> None:
     args = p.parse_args()
 
     client_args: list[str] = ["--run-label", args.run_label]
+    client_args.extend(["--playout-lead", str(args.playout_lead)])
     if args.display_fps is not None:
         client_args += ["--display-fps", str(args.display_fps)]
     if args.evaluation:

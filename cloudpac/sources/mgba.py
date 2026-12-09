@@ -50,6 +50,8 @@ class MgbaFrameSource(FrameSource):
             tree_workers = int(os.environ.get("CLOUDPAC_TREE_WORKERS", "4"))
         self._tree_workers = max(1, int(tree_workers))
         self._pool: list[Emulator] = []
+        self._snapshot_emulators = {self._game}
+        self._speculative = False
 
     @property
     def tick(self) -> int:
@@ -75,7 +77,11 @@ class MgbaFrameSource(FrameSource):
         self._state = self._initial
 
     def step(self, held: Collection[int]) -> None:
-        self._state = self._state.branch(_button_mask(held))
+        mask = _button_mask(held)
+        if self._speculative:
+            self._state = self._game.branch_from_snapshot(self._state._snapshot, self.tick, mask)
+        else:
+            self._state = self._state.branch(mask)
 
     def render(self) -> np.ndarray:
         return np.frombuffer(self._state.frame().pixels, dtype=np.uint8).reshape(
@@ -90,7 +96,7 @@ class MgbaFrameSource(FrameSource):
         if state._game is self._game:
             self._state = state
             return
-        if state._game not in self._pool:
+        if state._game not in self._snapshot_emulators:
             raise ValueError("Snapshot belongs to another frame source")
         # Parallel tree workers produce States on pool emulators. Re-wrap the
         # snapshot/frame onto the primary emulator without an extra worker step.
@@ -98,12 +104,21 @@ class MgbaFrameSource(FrameSource):
             None, state.input_mask, state.frame_index, state._snapshot, state._frame,
         )
 
+    def fork_for_speculation(self) -> MgbaFrameSource:
+        fork = MgbaFrameSource(self._rom, worker=self._worker, tree_workers=self._tree_workers)
+        fork._snapshot_emulators = self._snapshot_emulators
+        self._snapshot_emulators.add(fork._game)
+        fork._speculative = True
+        return fork
+
     def _ensure_pool(self) -> list[Emulator]:
         # Primary emulator is index 0; extras handle concurrent speculative branches.
         if not self._pool:
             self._pool = [self._game]
         while len(self._pool) < self._tree_workers:
-            self._pool.append(Emulator(self._rom, worker=self._worker))
+            emulator = Emulator(self._rom, worker=self._worker)
+            self._pool.append(emulator)
+            self._snapshot_emulators.add(emulator)
         return self._pool
 
     def expand_edges_parallel(

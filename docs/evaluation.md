@@ -156,7 +156,35 @@ unaligned intervals over TCP, and its uplink-named bandwidth field counts
 server-sent bytes. Do not report those as measured packet loss, pure RTT, or
 uplink throughput. Client evaluation does not use those estimates for latency.
 
-## Network control: Linux server egress
+## Compare speculation at a target RTT
+
+```bash
+python -m tools.model_sweep --output captures/model --rtt-ms 40 60 \
+  --downlink-kbps 12000 --fps 20 --repeats 2
+```
+
+The local runner uses `roms/pacman.gba` and pairs depth zero with a model-selected
+depth at each total RTT and downlink rate. It measures unloaded TCP echo RTT
+through the relay, tunes one-way delay to reach the target within 2 ms, and
+checks the downlink with a bulk transfer. It keeps the input lead and replay
+fixed within each pair and alternates the order between repeats.
+
+For a display interval `T` in ms, the model estimates delivery time as measured
+RTT plus a processing and queueing margin plus `8 * bundle_bytes / downlink_kbps`.
+With one interval from sampling to the requested flip, the network depth is
+`max(0, ceil(delivery_ms / T) - 1)`. The input lead is
+`ceil((measured_rtt_ms + T + margin_ms) / T)`, which allows one display interval
+for the age of the last confirmed frame in addition to RTT and margin. The
+runner picks the largest of network depth, input lead, and Pac-Man's sampled
+response allowance. Its planning defaults are a 45,000-byte bundle and 4 ms of
+margin. The link can sustain a bundle of up to `downlink_kbps * T / 8` bytes per
+interval. A bundle above that limit has to shrink to fit the sustained rate.
+
+`results.json` records the calibrated RTT, bulk rate, assumptions, observed
+bundle sizes, and exact input-to-flip latency and coverage. Presentation is
+timestamped after the software display flip returns, with SDL's dummy driver.
+
+## Network control on Linux server egress
 
 Use server-side `tc`/`netem` for the first experiments. This requires no Mininet
 or client changes. Apply a fixed profile before a run and remove it afterward.
@@ -203,10 +231,9 @@ Confirm counters move on handle `30:`:
 tools/netem.sh status --iface ens4
 ```
 
-Port-filtered shaping does not affect ICMP ping, so ping alone cannot validate
-added delay. Compare sparse-input response latency against an unshaped baseline
-at ample bandwidth; use qdisc counters and a saturating game stream to check the
-rate cap. If the stream sends less than the cap, observed goodput will be lower.
+Measure total unloaded RTT with small TCP probes through the shaped path and
+tune the added delay to reach the target. Use qdisc counters and a bulk transfer
+through the same path to verify the rate cap. ICMP ping bypasses the port filter.
 The 100-packet `limit` includes delayed packets; record it because queueing and
 drops affect results. `netem` rate timing is approximate and may be bursty.
 Avoid other traffic during measurements. Two-sided (client uplink) shaping is
@@ -217,17 +244,16 @@ still out of scope.
 Keep ROM, FPS, quality, scheduler mode, and replay trace fixed. Alternate mode
 order across repetitions. Record the profile name in `--run-label`.
 
-1. **Delay sweep** (ample rate): `unshaped`, `delay40`, `delay80`, `delay120`
-2. **Rate sweep** (fixed delay): `delay80`, `delay80_rate5m`, `delay80_rate2m`, then `rate2m` alone if useful
-3. **Loss / jitter** (optional): `delay80_loss1`, `jitter20`
+1. Sweep total RTT at an ample downlink rate.
+2. Sweep downlink rates at a fixed total RTT.
+3. Add loss or jitter at a fixed total RTT and rate.
 
-Example one-cell run on the VM after `apply delay80`:
+After shaping the server interface and measuring total RTT, run from the client:
 
 ```bash
-python -m cloudpac.evaluation run --host 127.0.0.1 --runs 5 --duration 30 \
+python -m cloudpac.evaluation run --host SERVER_IP --runs 5 --duration 30 \
   --replay captures/baseline/inputs.jsonl \
-  --output captures/net-delay80 --label delay80
-sudo tools/netem.sh clear --iface ens4
+  --output captures/net-profile --label total-rtt-MEASURED_MS
 ```
 
 References: [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html),

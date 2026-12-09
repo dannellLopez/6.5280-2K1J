@@ -70,6 +70,17 @@ Each preview patch references its parent and carries the ordered inputs needed
 to reach it. The client follows a cached path as samples match and discards
 paths that disagree with a confirmed frame. Older clients receive one interval.
 
+The client uses deadline-based playback by default. The first input targets
+two display ticks beyond the last
+confirmation, and subsequent inputs advance one slot at a time. Adjust the
+lead with `--playout-lead` if inputs arrive too late. Each target
+is due one display interval after sampling. The server queues inputs for
+their target ticks and moves late inputs to the next eligible tick. The client
+discards affected predictions when the server reports a retimed input.
+A missed deadline falls back to confirmed video at or before the target.
+When an input change misses, its first available confirmation takes priority
+over later previews. The next display deadline stays on the input clock.
+
 Set `--preview-tree-depth` to limit how far ahead to compute and send. For example:
 
 ```bash
@@ -79,10 +90,11 @@ python -m cloudpac.play --source mgba --rom roms/pacman.gba --windowed \
 ```
 
 The server prioritizes confirmed frames and admits previews from the remaining
-per-display byte budget. The predictor ranks candidate inputs and tries held
-continuations first deeper in the tree. Work stops near the next emulator tick
-or when the write queue is busy. A depth setting is an upper bound. The number
-of paths that actually reach the client depends on available time and bandwidth.
+per-display byte budget. A separate emulator worker expands the tree breadth-first
+while the server receives inputs. The predictor ranks candidate inputs within each
+level. Expansion stops at the configured depth or when the compute budget runs
+out. `--preview-tree-nodes` adds an optional cap. The number of paths that reach
+the client also depends on the available bandwidth.
 
 To compare, run a fixed replay with and without the flag. Headless summaries
 report confirmed FPS, total bandwidth, previewed inputs, input-to-preview-ready

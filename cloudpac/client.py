@@ -25,10 +25,11 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import DEFAULT_PORT
+from . import DEFAULT_PLAYOUT_LEAD, DEFAULT_PORT
 from .codec import CODEC_ID, StreamCodec
 from .evaluation import Evaluation
 from .controls import Controls
+from .playout import PlayoutBuffer, Preview
 from .preview import apply_patch
 from .protocol import (
     FLAG_PREVIEW_ALIAS,
@@ -112,21 +113,27 @@ class StreamClient:
     """Network side of the client. All coroutines run on one asyncio loop;
     `send_buttons_threadsafe` may be called from any thread (e.g. a GUI thread)."""
 
-    def __init__(self, host: str, port: int = DEFAULT_PORT, *, display_fps=None, evaluation=None, run_label="unspecified", mode="headless", workload=None) -> None:
+    def __init__(self, host: str, port: int = DEFAULT_PORT, *, display_fps=None, playout_lead=DEFAULT_PLAYOUT_LEAD, evaluation=None, run_label="unspecified", mode="headless", workload=None) -> None:
         self.host, self.port = host, port
         self.display_fps = display_fps
+        if not 1 <= playout_lead <= 8:
+            raise ValueError("playout lead must be between 1 and 8 display ticks")
+        self.playout_lead = playout_lead
+        self._input_targets: dict[int, int] = {}
+        self._target_sequences: dict[int, int] = {}
+        self._timed_ready: dict[int, int] = {}
+        self._last_target = 0
         self.evaluation = None
         self._evaluation_path = evaluation
         self._evaluation_metadata = {"label": run_label, "mode": mode, "host": host,
-                                     "port": port, "workload": workload}
+                                     "port": port, "workload": workload,
+                                     "playout_lead": playout_lead}
         self.params: dict = {}
         self.controls = Controls("select_one", ())
-        self.latest: tuple[FrameHeader, np.ndarray] | None = None
         self._confirmed: tuple[FrameHeader, np.ndarray] | None = None
         self._base_arrival = 0.0
         self._last_path_confirmation = 0
         self._branches: tuple[tuple[int, ...], ...] = ()
-        self._previews: dict[tuple[int, ...], tuple[FrameHeader, bytes]] = {}
         self._preview_windows: dict[int, PreviewWindow] = {}
         self._input_history: dict[int, tuple[int, ...] | None] = {}
         self.stats = Stats()
@@ -137,13 +144,13 @@ class StreamClient:
         self._reader: asyncio.StreamReader | None = None
         self._seq = 0
         self._held = ()
-        self._previewed_seq = 0
         self._pending: dict[int, float] = {}
         self._preview_inputs: dict[int, dict] = {}
         self._lock = threading.Lock()
         self._t0 = time.monotonic()
         self.closed: asyncio.Event | None = None  # created in connect()
         self._video = StreamCodec()
+        self._playout = PlayoutBuffer(1)
 
     async def connect(self, timeout: float = 10.0) -> dict:
         self._loop = asyncio.get_running_loop()
@@ -161,7 +168,7 @@ class StreamClient:
         sock = self._writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, preview_path_v1=True, evaluation=bool(self._evaluation_path)))
+        self._writer.write(pack_hello(client="cloudpac-client", display_fps=self.display_fps, preview_v1=True, preview_alias_v1=True, preview_path_v1=True, timed_input_v1=True, evaluation=bool(self._evaluation_path)))
         try:
             await self._writer.drain()
             msg_type, payload = await asyncio.wait_for(read_message(self._reader), timeout)
@@ -178,6 +185,8 @@ class StreamClient:
             raise ConnectionError(self.params["error"])
         if self.display_fps is not None and "frame_stride" not in self.params:
             raise ConnectionError("server does not support --display-fps")
+        if not self.params.get("timed_input_v1"):
+            raise ConnectionError("server must support deadline-based playout; update the server")
         if self.params.get("proto") != PROTO_VERSION:
             raise ConnectionError(f"protocol mismatch: server={self.params.get('proto')} client={PROTO_VERSION}")
         if self.params.get("codec") != CODEC_ID:
@@ -187,10 +196,14 @@ class StreamClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise ConnectionError(f"server HELLO has no usable controls catalog ({exc})") from exc
         self._branches = tuple(tuple(ids) for ids in self.params.get("preview_buttons", []))
-        self._confirmed = self.latest = None
-        self._previews.clear()
+        self._playout = PlayoutBuffer(self.params.get("frame_stride", 1))
+        self._confirmed = None
         self._preview_windows.clear()
         self._input_history.clear()
+        self._input_targets.clear()
+        self._target_sequences.clear()
+        self._timed_ready.clear()
+        self._last_target = 0
         self._last_path_confirmation = 0
         self.stats = Stats()
         self.telemetry = Telemetry()
@@ -209,9 +222,12 @@ class StreamClient:
                 msg_type, payload = await read_message(self._reader)
                 if msg_type == MSG_FRAME:
                     self._on_frame(*unpack_frame(payload), nbytes=len(payload))
-                elif msg_type == MSG_INPUT_STATUS and self.evaluation:
+                elif msg_type == MSG_INPUT_STATUS:
                     event = json.loads(payload)
-                    self.evaluation.emit('input_status', **event)
+                    if event["status"] in ("retimed", "superseded", "rejected_target"):
+                        self._invalidate_timed_input(event["seq"])
+                    if self.evaluation:
+                        self.evaluation.emit('input_status', **event)
                 elif msg_type == MSG_INPUT_TICK and self.evaluation:
                     event = json.loads(payload)
                     self.evaluation.emit('input_tick', stamp=time.monotonic(), **event)
@@ -230,7 +246,7 @@ class StreamClient:
         self.stats.frames += 1
         self.stats.bytes += nbytes
         if self.evaluation:
-            self.evaluation.emit('received', stamp=now, tick=header.tick,
+            self.evaluation.emit('received', stamp=now, tick=header.tick, base_tick=header.base_tick,
                                  input_seq=header.input_seq, bytes=nbytes + 5,
                                  speculative=header.speculative, alias=bool(header.flags & FLAG_PREVIEW_ALIAS))
         if header.speculative:
@@ -242,83 +258,29 @@ class StreamClient:
                     return
                 self._receive_path(header, path, patch)
                 return
-            valid_branch = 1 <= header.branch_id <= len(self._branches)
-            matches_base = bool(self._confirmed and header.base_tick == self._confirmed[0].tick
-                                and header.tick == header.base_tick + self.params.get("frame_stride", 1)
-                                and header.input_seq == self._confirmed[0].input_seq)
-            if not valid_branch or not matches_base:
-                if self.evaluation:
-                    self.evaluation.emit(
-                        'preview_rejected', stamp=now, tick=header.tick, base_tick=header.base_tick,
-                        input_seq=header.input_seq,
-                        reason='unknown_branch' if not valid_branch else 'base_mismatch',
-                        confirmed_tick=self._confirmed[0].tick if self._confirmed else None,
-                    )
-            else:
-                buttons = self._branches[header.branch_id - 1]
-                attempt = self._preview_inputs.get(self._seq)
-                if attempt is not None and attempt['buttons'] == buttons:
-                    attempt['candidate_seen'] = True
-                    attempt['candidate_tick'] = header.tick
-                    attempt['candidate_age_ms'] = (now - self._base_arrival) * 1000
-                if self.evaluation:
-                    self.evaluation.emit(
-                        'preview_candidate', stamp=now, tick=header.tick, base_tick=header.base_tick,
-                        input_seq=self._seq, branch_id=header.branch_id, buttons=buttons,
-                        matches_current_input=(buttons == self._held),
-                        age_ms=round((now - self._base_arrival) * 1000, 3),
-                    )
-                if header.flags & FLAG_PREVIEW_ALIAS:
-                    if not self.params.get('preview_alias_v1') or len(image) != 1 or not 1 <= image[0] <= len(self._branches):
-                        if self.evaluation:
-                            self.evaluation.emit('preview_rejected', stamp=now, tick=header.tick,
-                                                 base_tick=header.base_tick, input_seq=self._seq,
-                                                 reason='invalid_alias')
-                        return
-                    target = self._previews.get(self._branches[image[0] - 1])
-                    if target is None or target[0].flags & FLAG_PREVIEW_ALIAS:
-                        if self.evaluation:
-                            self.evaluation.emit('preview_rejected', stamp=now, tick=header.tick,
-                                                 base_tick=header.base_tick, input_seq=self._seq,
-                                                 reason='alias_target_missing')
-                        return
-                    image = target[1]
-                self._previews[buttons] = (header, image)
-                if self.params.get("preview_path_depth", 1) > 1:
-                    self._receive_path(header, (header.branch_id,), image)
-                    return
-                if buttons == self._held and self._seq in self._pending:
-                    self._try_preview(buttons, self._seq, self._pending[self._seq])
+            self._receive_path(header, (header.branch_id,), image)
             return
-        old_base_tick = self._confirmed[0].tick if self._confirmed else None
-        for seq, attempt in list(self._preview_inputs.items()):
-            if attempt['base_tick'] == old_base_tick:
-                if attempt.get('outcome') != 'ready' and self.evaluation:
-                    reason = ('branch_unavailable' if not attempt['branch_available'] else
-                              'candidate_not_received' if not attempt['candidate_seen'] else
-                              attempt.get('last_reason', 'candidate_not_used'))
-                    self.evaluation.emit(
-                        'preview_window_closed', stamp=now, input_seq=seq,
-                        buttons=attempt['buttons'], base_tick=old_base_tick,
-                        candidate_seen=attempt['candidate_seen'],
-                        candidate_tick=attempt.get('candidate_tick'),
-                        candidate_age_ms=attempt.get('candidate_age_ms'), reason=reason,
-                    )
-                self._preview_inputs.pop(seq, None)
-        self._previews.clear()
+        for seq in [seq for seq in self._preview_inputs if seq <= header.input_seq]:
+            attempt = self._preview_inputs.pop(seq)
+            if attempt.get("outcome") != "ready" and self.evaluation:
+                reason = ("branch_unavailable" if not attempt["branch_available"] else
+                          "candidate_not_used" if attempt.get("candidate_seen") else
+                          "candidate_not_received")
+                self.evaluation.emit(
+                    "preview_window_closed", stamp=now, input_seq=seq,
+                    buttons=attempt["buttons"], base_tick=attempt["base_tick"],
+                    candidate_seen=attempt.get("candidate_seen", False),
+                    candidate_tick=attempt.get("candidate_tick"), reason=reason,
+                )
         self._base_arrival = now
         rgb = self._video.decode(image)
         decoded_at = time.monotonic()
         if self.evaluation:
             self.evaluation.emit('decoded', stamp=decoded_at, tick=header.tick,
                                  input_seq=header.input_seq, decode_ms=(decoded_at - now) * 1000)
-        current = self.latest
         self._confirmed = (header, rgb)
         self._reconcile_paths(header)
-        if not (current is not None and current[0].speculative
-                and current[0].tick > header.tick
-                and current[0].base_tick in self._preview_windows):
-            self.latest = self._confirmed
+        self._playout.confirm(self._confirmed, self._queued_preview_valid)
         self.telemetry.note_frame(now)
         with self._lock:
             # Only the exact sequence is known to have produced this frame.
@@ -329,19 +291,14 @@ class StreamClient:
             for seq in [s for s in self._pending if s <= header.input_seq]:
                 self._pending.pop(seq)
 
-    def _history_path(self, start: int, end: int) -> tuple[int, ...] | None:
-        path = []
-        for seq in range(start + 1, end + 1):
-            buttons = self._input_history.get(seq)
-            if buttons not in self._branches:
-                return None
-            path.append(self._branches.index(buttons) + 1)
-        return tuple(path)
+    def _queued_preview_valid(self, preview: Preview) -> bool:
+        window = self._preview_windows.get(preview.frame[0].base_tick)
+        return window is not None and preview.path in window.patches
 
     def _receive_path(self, header, path, patch):
         depth = self.params.get("preview_path_depth", 1)
         stride = self.params.get("frame_stride", 1)
-        if (depth <= 1 or not self._confirmed or not 1 <= len(path) <= depth
+        if (not self._confirmed or not 1 <= len(path) <= depth
                 or path[0] != header.branch_id or any(not 1 <= i <= len(self._branches) for i in path)
                 or header.base_tick != self._confirmed[0].tick
                 or header.input_seq != self._confirmed[0].input_seq
@@ -353,13 +310,49 @@ class StreamClient:
             self._preview_windows[header.base_tick] = window
         if len(path) > 1 and path[:-1] not in window.patches:
             return
+        if header.flags & FLAG_PREVIEW_ALIAS:
+            if len(path) != 1 or len(patch) != 1 or not self.params.get("preview_alias_v1"):
+                return
+            referenced = window.patches.get((patch[0],))
+            if referenced is None or referenced[0].flags & FLAG_PREVIEW_ALIAS:
+                return
+            patch = referenced[1]
         window.patches[path] = (header, patch)
         if self.evaluation:
             self.evaluation.emit("preview_path_received", base_tick=header.base_tick, tick=header.tick,
                                  path=path, depth=len(path))
-        stamp = self._pending.get(self._seq)
+        seq = self._target_sequences.get(header.tick)
+        stamp = self._pending.get(seq)
         if stamp is not None:
-            self._try_path(self._held, self._seq, stamp)
+            self._try_path(seq, stamp)
+
+    def _invalidate_timed_input(self, seq: int) -> None:
+        target = self._input_targets.get(seq)
+        if target is None:
+            return
+        # Until the next confirmed frame establishes the actual history, do
+        # not build another path through this now-ambiguous slot.
+        self._target_sequences[target] = -1
+        for ready_seq in list(self._timed_ready):
+            if self._input_targets[ready_seq] >= target:
+                self._timed_ready.pop(ready_seq)
+        self._playout.invalidate_from(target)
+
+    def _timed_path(self, base: FrameHeader, tick: int, end_seq: int) -> tuple[int, ...] | None:
+        """Resolve each edge from the sample addressed to that display tick."""
+        stride = self.params.get("frame_stride", 1)
+        seq = base.input_seq
+        path = []
+        for target in range(base.tick + stride, tick + 1, stride):
+            next_seq = self._target_sequences.get(target, seq)
+            if next_seq < seq:
+                return None
+            seq = next_seq
+            buttons = self._input_history.get(seq) if seq else ()
+            if buttons not in self._branches:
+                return None
+            path.append(self._branches.index(buttons) + 1)
+        return tuple(path) if end_seq == seq else None
 
     def _reconcile_paths(self, confirmed):
         stride = self.params.get("frame_stride", 1)
@@ -367,8 +360,7 @@ class StreamClient:
             depth, remainder = divmod(confirmed.tick - base, stride)
             prefix = None
             if not remainder and 0 < depth < self.params.get("preview_path_depth", 1):
-                if confirmed.input_seq == window.header.input_seq + depth:
-                    prefix = self._history_path(window.header.input_seq, confirmed.input_seq)
+                prefix = self._timed_path(window.header, confirmed.tick, confirmed.input_seq)
             # Accept only paths that extend a confirmed prefix, with one matching
             # input per display boundary. A jump may hide a superseded input.
             if (prefix not in window.patches
@@ -379,23 +371,29 @@ class StreamClient:
                               if path[:min(depth, len(path))] == prefix[:len(path)]}
         self._last_path_confirmation = confirmed.tick
 
-    def _try_path(self, ids, seq, stamp):
-        if self._previewed_seq == seq or not self._confirmed:
+    def _try_path(self, seq, stamp):
+        target = self._input_targets.get(seq)
+        if self._confirmed is None or target is None:
             return
         stride = self.params.get("frame_stride", 1)
         interval = stride / self.params.get("fps", 60)
         depth = self.params.get("preview_path_depth", 1)
         for base, window in reversed(self._preview_windows.items()):
-            steps = seq - window.header.input_seq
-            if not 1 <= steps <= depth:
+            steps, remainder = divmod(target - base, stride)
+            if remainder or not 1 <= steps <= depth:
                 continue
-            path = self._history_path(window.header.input_seq, seq)
+            path = self._timed_path(window.header, target, seq)
             candidate = window.patches.get(path)
             if not candidate:
                 continue
+            if self._timed_ready.get(seq) == base:
+                return
             header, _ = candidate
             if header.tick <= self._confirmed[0].tick:
                 continue
+            attempt = self._preview_inputs.get(seq)
+            if attempt is not None:
+                attempt.update(candidate_seen=True, candidate_tick=header.tick)
             expires = window.arrival + header.deadline_ms / 1000 + (steps - 1) * interval
             if time.monotonic() >= expires:
                 continue
@@ -405,15 +403,14 @@ class StreamClient:
             ready = time.monotonic()
             if ready >= expires:
                 continue
-            self.latest = replace(header, input_seq=seq), rgb
-            self._previewed_seq = seq
-            attempt = self._preview_inputs.get(seq)
+            self._playout.preview((replace(header, input_seq=seq), rgb), expires, path)
+            self._timed_ready[seq] = base
             if attempt is not None:
-                attempt.update(outcome="ready", candidate_seen=True, candidate_tick=header.tick)
+                attempt["outcome"] = "ready"
             self.stats.preview_latencies_ms.append((ready - stamp) * 1000)
             if self.evaluation:
                 self.evaluation.emit("preview_ready", stamp=ready, tick=header.tick, input_seq=seq,
-                                     buttons=ids, base_tick=base, depth=steps, path=path,
+                                     buttons=self._input_history[seq], base_tick=base, depth=steps, path=path,
                                      input_to_ready_ms=(ready - stamp) * 1000,
                                      preview_age_ms=(ready - window.arrival) * 1000)
             return
@@ -448,93 +445,40 @@ class StreamClient:
             seq = self._seq
             t = stamp if stamp is not None else time.monotonic()
             self._pending[seq] = t
+        target = None
+        if self._confirmed is not None:
+            stride = self.params["frame_stride"]
+            confirmed_tick = self._confirmed[0].tick
+            if self._last_target <= confirmed_tick:
+                target = confirmed_tick + stride * self.playout_lead
+            else:
+                target = self._last_target + stride
+            self._last_target = target
+            self._input_targets[seq] = target
+            self._target_sequences[target] = seq
+            changed_seq = seq if changed or pressed_ids or released_ids else None
+            self._playout.schedule(target, t + stride / self.params["fps"], changed_seq)
+
         if self.evaluation:
-            self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids,
+            self.evaluation.emit('input', stamp=t, seq=seq, buttons=ids, target_tick=target,
                                  pressed=pressed_ids, released=released_ids)
         self._preview_inputs[seq] = {
             'buttons': ids,
             'base_tick': self._confirmed[0].tick if self._confirmed else None,
             'branch_available': ids in self._branches,
-            'candidate_seen': ids in self._previews,
         }
         self.recorded_inputs.append((t - self._t0, ids))
         self._writer.write(pack_input(seq, ids, time.time(), pressed=pressed_ids,
-                                       released=released_ids))
+                                       released=released_ids, target_tick=target))
         self._held = ids
         depth = self.params.get("preview_path_depth", 1)
-        if depth > 1:
-            self._input_history[seq] = ids if set(pressed_ids).issubset(ids) else None
-            self._input_history.pop(seq - 2 * depth, None)
-        if changed or pressed_ids or released_ids:
-            self.latest = self._confirmed
-            self._previewed_seq = 0
-        if depth > 1:
-            self._try_path(ids, seq, t)
-        else:
-            self._try_preview(ids, seq, t)
-
-    def _try_preview(self, ids, seq, t):
-        attempt = self._preview_inputs.get(seq)
-
-        def note(reason, **fields):
-            if attempt is not None:
-                attempt['last_reason'] = reason
-            if self.evaluation:
-                self.evaluation.emit('preview_attempt', seq=seq, buttons=ids,
-                                     reason=reason, **fields)
-
-        if self._previewed_seq == seq:
-            note('already_previewed')
-            return
-        if self._confirmed is None:
-            note('no_confirmed_base')
-            return
-        if ids not in self._branches:
-            note('branch_unavailable')
-            return
-        preview = self._previews.get(ids)
-        if preview is None:
-            note('candidate_not_received')
-            return
-        header, image = preview
-        if attempt is not None:
-            attempt['candidate_seen'] = True
-            attempt['candidate_tick'] = header.tick
-            attempt['candidate_age_ms'] = (time.monotonic() - self._base_arrival) * 1000
-        expires = self._base_arrival + header.deadline_ms / 1000
-        if header.input_seq > seq:
-            note('input_sequence_mismatch', candidate_tick=header.tick)
-            return
-        if header.base_tick != self._confirmed[0].tick:
-            note('base_tick_mismatch', candidate_tick=header.tick)
-            return
-        if time.monotonic() >= expires:
-            note('expired', candidate_tick=header.tick,
-                 age_ms=round((time.monotonic() - self._base_arrival) * 1000, 3))
-            return
-        current = self.latest[0] if self.latest is not None else None
-        if (current is not None and current.speculative
-                and current.base_tick == header.base_tick
-                and current.branch_id == header.branch_id):
-            self._previewed_seq = seq
-            return
-        rgb = apply_patch(self._confirmed[1], image)
-        ready = time.monotonic()
-        if ready >= expires:
-            note('expired_during_patch', candidate_tick=header.tick)
-            return
-        self.latest = (replace(header, input_seq=seq), rgb)
-        self._previewed_seq = seq
-        if attempt is not None:
-            attempt['outcome'] = 'ready'
-        self.stats.preview_latencies_ms.append((ready - t) * 1000)
-        if self.evaluation:
-            self.evaluation.emit('preview_ready', stamp=ready, tick=header.tick, input_seq=seq,
-                                 buttons=ids, base_tick=header.base_tick,
-                                 input_to_ready_ms=round((ready - t) * 1000, 3),
-                                 preview_age_ms=round((ready - self._base_arrival) * 1000, 3))
-        note('ready', candidate_tick=header.tick,
-             age_ms=round((ready - self._base_arrival) * 1000, 3))
+        self._input_history[seq] = ids if set(pressed_ids).issubset(ids) else None
+        old = seq - max(32, 2 * depth)
+        self._input_history.pop(old, None)
+        old_target = self._input_targets.pop(old, None)
+        self._target_sequences.pop(old_target, None)
+        self._timed_ready.pop(old, None)
+        self._try_path(seq, t)
 
     def send_buttons_threadsafe(self, buttons, *, pressed=(), released=()) -> None:
         assert self._loop is not None
@@ -607,6 +551,7 @@ def _make_client(args, mode):
         from pathlib import Path
         workload["trace_sha256"] = hashlib.sha256(Path(args.replay).read_bytes()).hexdigest()
     return StreamClient(args.host, args.port, display_fps=getattr(args, "display_fps", None),
+                        playout_lead=getattr(args, "playout_lead", DEFAULT_PLAYOUT_LEAD),
                         evaluation=getattr(args, 'evaluation', None),
                         run_label=getattr(args, 'run_label', 'unspecified'), mode=mode, workload=workload)
 
@@ -624,10 +569,10 @@ async def run_headless(args: argparse.Namespace) -> dict:
     with contextlib.suppress(asyncio.CancelledError):
         await driver
     summary = client.stats.summary()
-    if args.screenshot and client.latest:
+    if args.screenshot and client._confirmed:
         from PIL import Image
 
-        Image.fromarray(client.latest[1]).save(args.screenshot)
+        Image.fromarray(client._confirmed[1]).save(args.screenshot)
         print(f"saved last frame to {args.screenshot}")
     if args.record:
         save_trace(args.record, client.recorded_inputs)
@@ -783,7 +728,7 @@ def run_gui(args: argparse.Namespace) -> dict:
             if sample_inputs:
                 _emit(client, tuple(sorted(state.held)), *state.take_edges())
 
-            latest = client.latest
+            latest = client._playout.next_frame()
             if profile_display:
                 profile_samples["event_poll_ms"].append((time.perf_counter() - event_started) * 1000.0)
             draw_started = time.perf_counter() if profile_display else 0.0
@@ -903,6 +848,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1", help="server address (IP or hostname)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--playout-lead", type=int, choices=range(1, 9), default=DEFAULT_PLAYOUT_LEAD, metavar="1..8",
+                   help="target display ticks ahead of confirmation (default 2)")
     p.add_argument("--display-fps", type=float, help="video rate, e.g. 30 or 20 for GBA (default full rate)")
     p.add_argument("--windowed", action="store_true",
                    help="use a normal window instead of fullscreen (avoids the MacBook notch)")

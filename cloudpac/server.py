@@ -17,6 +17,7 @@ import math
 import json
 import socket
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -90,7 +91,7 @@ class StreamServer:
         preview_network_headroom_fraction: float = 0.9,
         keyframe_interval: int = _KEYFRAME_INTERVAL,
         preview_tree_depth: int = 2,
-        preview_tree_nodes: int = 32,
+        preview_tree_nodes: int | None = None,
         tree_workers: int = 4,
     ) -> None:
         self.source_factory = source_factory
@@ -113,7 +114,7 @@ class StreamServer:
             raise ValueError("keyframe_interval must be nonnegative")
         if preview_tree_depth < 1:
             raise ValueError("preview_tree_depth must be >= 1")
-        if preview_tree_nodes < 1:
+        if preview_tree_nodes is not None and preview_tree_nodes < 1:
             raise ValueError("preview_tree_nodes must be >= 1")
         if tree_workers < 1:
             raise ValueError("tree_workers must be >= 1")
@@ -126,7 +127,7 @@ class StreamServer:
         self.preview_order = preview_order
         self.keyframe_interval = int(keyframe_interval)
         self.preview_tree_depth = int(preview_tree_depth)
-        self.preview_tree_nodes = int(preview_tree_nodes)
+        self.preview_tree_nodes = preview_tree_nodes
         self.tree_workers = int(tree_workers)
         self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
@@ -196,7 +197,7 @@ class StreamServer:
                     codec=CODEC_ID, controls=catalog.to_json(),
                     preview_buttons=branches, preview_alias_v1=share,
                     preview_path_depth=path_depth, stream_budget_kbps=self.stream_budget_kbps,
-                    input_status=True, input_tick=True,
+                    input_status=True, input_tick=True, timed_input_v1=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
                     rom_sha256=getattr(getattr(source, '_game', None), '_rom_hash', None),
                     worker_sha256=getattr(getattr(source, '_game', None), '_worker_hash', None),
@@ -217,13 +218,8 @@ class StreamServer:
     async def _session(self, reader, writer, source: FrameSource, *, stride=1, branches=(), share=False, path_depth=1, evaluation=False) -> None:
         catalog = source.controls()
         valid = {button.id for button in catalog.buttons}
-        state = {
-            "held": frozenset(), "pressed_edges": set(), "released_edges": set(),
-            "seq": 0, "bye": False, "applied_seq": 0,
-        }
-
         def input_status(seq, status, tick):
-            if not evaluation:
+            if not evaluation and status == "applied":
                 return
             writer.write(pack_message(MSG_INPUT_STATUS, json.dumps(
                 {"seq": seq, "status": status, "tick": tick}).encode()))
@@ -234,18 +230,33 @@ class StreamServer:
             enabled=self.scheduler_mode == "minimal",
         )
 
+        pending_inputs: dict[int, tuple] = {}
+        last_received_seq = 0
+
         async def read_loop() -> None:
+            nonlocal last_received_seq
             while True:
                 msg_type, payload = await read_message(reader)
                 if msg_type == MSG_INPUT:
-                    seq, _client_ts, ids, pressed, released = unpack_input(payload, with_edges=True)
-                    if seq > state["seq"]:
-                        if state["seq"] > state["applied_seq"]:
-                            input_status(state["seq"], "superseded", source.tick)
-                        state["seq"] = seq
-                        state["held"] = normalize_held(catalog.mode, valid, ids)
-                        state["pressed_edges"].update(int(b) for b in pressed if int(b) in valid)
-                        state["released_edges"].update(int(b) for b in released if int(b) in valid)
+                    seq, _client_ts, ids, pressed, released, target = unpack_input(
+                        payload, with_edges=True, with_target=True)
+                    if seq <= last_received_seq:
+                        continue
+                    last_received_seq = seq
+
+                    next_boundary = (source.tick // stride + 1) * stride
+                    if target is not None and (target % stride or target > next_boundary + 32 * stride):
+                        input_status(seq, "rejected_target", source.tick)
+                        continue
+                    actual_target = max(next_boundary, target if target is not None else next_boundary)
+                    previous = pending_inputs.get(actual_target)
+                    if previous:
+                        input_status(previous[0], "superseded", source.tick)
+                        pressed = tuple(set(previous[2]) | set(pressed))
+                        released = tuple(set(previous[3]) | set(released))
+                    pending_inputs[actual_target] = seq, ids, pressed, released
+                    if target is not None and actual_target != target:
+                        input_status(seq, "retimed", actual_target)
                 elif msg_type == MSG_FEEDBACK:
                     fb = unpack_feedback(payload)
                     s = netmon.on_feedback(fb).summary()
@@ -258,7 +269,6 @@ class StreamServer:
                         100.0 * netmon.queue_occupancy,
                     )
                 elif msg_type == MSG_BYE:
-                    state["bye"] = True
                     return
 
         reader_task = asyncio.create_task(read_loop())
@@ -268,19 +278,13 @@ class StreamServer:
             PredictionTree(
                 branches=branches,
                 stride=stride,
-                max_depth=self.preview_tree_depth,
-                max_nodes=self.preview_tree_nodes,
+                max_depth=path_depth,
+                max_nodes=self.preview_tree_nodes or sum(len(branches) ** d for d in range(path_depth + 1)),
             )
-            if branches else None
+            if branches and self.preview_compute_budget_fraction > 0 else None
         )
-        # Pre-spawn speculative workers so the first expand wave is not a
-        # multi-hundred-ms process launch that poisons scheduling.
-        ensure_pool = getattr(source, "_ensure_pool", None)
-        if branches and callable(ensure_pool):
-            try:
-                ensure_pool()
-            except Exception:
-                log.exception("tree worker pool warm-up failed")
+        preview_source = None
+        preview_task = None
         dt = 1.0 / getattr(source, "native_fps", self.fps)
         display_dt = stride * dt
         next_t = time.monotonic()
@@ -302,11 +306,7 @@ class StreamServer:
         tick_overruns = 0
         last_bytes: int | None = None
         held_buttons = frozenset()
-        # EMA of one expand-wave wall time. Gate new waves so a parallel batch
-        # cannot start unless it still fits before the next authoritative tick.
-        expand_wave_ms_ema = 12.0
-        header_size_est = 64
-        spare_ms_samples: list[float] = []
+        applied_seq = 0
 
         def _preview_byte_budget(confirmed_len: int) -> int | None:
             # Confirmed frames always win. Admit previews from stream budget only;
@@ -315,35 +315,75 @@ class StreamServer:
                 return None
             return max(0, int(self.stream_budget_kbps * 125 * display_dt) - confirmed_len)
 
-        def _note_expand_wave(work_ms: float) -> None:
-            nonlocal expand_wave_ms_ema
-            if work_ms <= 0:
+        async def build_previews(working, root, order, base, quality, remaining, cutoff):
+            nonlocal tree
+            try:
+                result = await asyncio.to_thread(
+                    working.expand, preview_source, order=order,
+                    budget_ms=display_dt * 1000 * self.preview_compute_budget_fraction,
+                    cutoff=cutoff,
+                )
+            except Exception:
+                log.exception("speculative expansion failed")
                 return
-            # Ignore pool-spawn outliers so one cold wave cannot permanently
-            # exceed the tick and freeze further expansion.
-            capped = min(work_ms, display_dt * 1000.0 * 0.45)
-            expand_wave_ms_ema = 0.7 * expand_wave_ms_ema + 0.3 * capped
 
-        def _depth1_missing() -> int:
-            if tree is None or tree.root is None:
-                return 0
-            return max(0, len(branches) - len(tree.root.children))
+            preview_work_ms.append(result["work_ms"])
+            preview_branch_ms.extend(result["branch_ms"])
+            preview_attempted.append(result["attempted"])
+            if tree.root is not root or reader_task.done():
+                stop = "stale_root"
+            else:
+                tree = working
+                working_root = working.root
+                if base is not None:
+                    sent, stop = await self._send_tree_previews(
+                        working, writer, netmon, base, quality, cutoff,
+                        share=share, remaining=remaining, order=order, path_depth=path_depth,
+                        active=lambda: tree is working and tree.root is working_root and not reader_task.done(),
+                    )
+                    preview_sent.append(sent)
+                    if stop == "all_branches":
+                        stop = result["stop_reason"]
+                else:
+                    stop = result["stop_reason"]
+            preview_stops[stop] = preview_stops.get(stop, 0) + 1
+
+        def prepare_preview_source():
+            fork = source.fork_for_speculation() or self.source_factory()
+            if fork is source:
+                raise ValueError("speculation requires an independent frame source")
+            try:
+                ensure_pool = getattr(fork, "_ensure_pool", None)
+                if ensure_pool is not None:
+                    ensure_pool()
+                return fork
+            except BaseException:
+                fork.close()
+                raise
 
         try:
+            if tree is not None:
+                preview_source = await asyncio.to_thread(prepare_preview_source)
+                next_t = time.monotonic()
             while not reader_task.done():
                 tick_started = time.monotonic()
                 base_started = time.perf_counter()
                 display_tick = (source.tick + 1) % stride == 0
                 # Only the transition into a displayed frame consumes pending input.
                 pressed_edges = released_edges = frozenset()
+                sample_seq = applied_seq
                 if display_tick:
-                    held_buttons = state["held"]
-                    pressed_edges = frozenset(state["pressed_edges"])
-                    released_edges = frozenset(state["released_edges"])
-                    state["pressed_edges"].clear()
-                    state["released_edges"].clear()
-                sample_seq = state["seq"] if display_tick else state["applied_seq"]
-                reused_sample = sample_seq == state["applied_seq"]
+                    scheduled = pending_inputs.pop(source.tick + 1, None)
+                    if scheduled:
+                        seq, ids, pressed, released = scheduled
+                        if seq > applied_seq:
+                            sample_seq = seq
+                            held_buttons = normalize_held(catalog.mode, valid, ids)
+                            pressed_edges = frozenset(valid.intersection(pressed))
+                            released_edges = frozenset(valid.intersection(released))
+                        else:
+                            input_status(seq, "superseded", source.tick)
+                reused_sample = sample_seq == applied_seq
                 if catalog.mode == "select_one":
                     step_buttons = held_buttons or normalize_held(catalog.mode, valid, pressed_edges)
                 else:
@@ -365,9 +405,9 @@ class StreamServer:
                 emu_ms.append((time.perf_counter() - t_emu) * 1000.0)
                 if display_tick and predictor is not None:
                     predictor.observe(held_buttons)
-                if display_tick and sample_seq > state["applied_seq"]:
-                    state["applied_seq"] = state["seq"]
-                    input_status(state["seq"], "applied", source.tick)
+                if sample_seq > applied_seq:
+                    applied_seq = sample_seq
+                    input_status(applied_seq, "applied", source.tick)
                 if evaluation:
                     writer.write(pack_message(MSG_INPUT_TICK, json.dumps({
                         "tick": source.tick,
@@ -382,18 +422,8 @@ class StreamServer:
                 queued = writer.transport.get_write_buffer_size()
                 netmon.note_queue(queued)
                 decision = scheduler.decide(netmon, last_bytes=last_bytes) if display_tick else None
-                preview_result = {
-                    "work_ms": 0.0, "branch_ms": [], "attempted": 0,
-                    "sent": 0, "stop_reason": "no_branches" if not branches else "not_scheduled",
-                    "expanded": 0,
-                }
-                scheduled_next_tick = next_t + dt
-                # Cutoff is a small fixed margin before the next tick. Whether we
-                # *start* a wave also requires room for the EMA wave cost so a
-                # parallel expand cannot begin unless it still fits.
-                margin_ms = max(1.0, self.preview_deadline_margin_ms)
-                wave_est_ms = min(max(8.0, expand_wave_ms_ema), display_dt * 1000.0 * 0.45)
-                preview_cutoff = scheduled_next_tick - margin_ms / 1000.0
+                header = None
+                remaining = None
                 if decision is None:
                     # The input and simulation tick still count. Leave the codec reference alone.
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
@@ -419,7 +449,7 @@ class StreamServer:
                     header = FrameHeader(
                         tick=source.tick,
                         base_tick=source.tick,
-                        input_seq=state["seq"],
+                        input_seq=applied_seq,
                         server_ts=time.time(),
                         deadline_ms=decision.deadline_ms,
                     )
@@ -427,98 +457,16 @@ class StreamServer:
                     writer.write(frame)
                     netmon.note_frame_sent(len(frame))
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
-                    if tree is not None and self.preview_compute_budget_fraction > 0:
-                        # Authoritative cadence wins. Prefer expand+send when
-                        # bytes remain; otherwise one gated depth-1 warm wave.
-                        # Room left before the next tick (not before cutoff).
-                        time_to_next_ms = max(
-                            0.0, (scheduled_next_tick - time.monotonic()) * 1000.0
-                        )
-                        spare_ms = max(0.0, time_to_next_ms - margin_ms)
-                        spare_ms_samples.append(spare_ms)
-                        preview_budget_ms = min(
-                            display_dt * 1000.0 * self.preview_compute_budget_fraction,
-                            spare_ms,
-                        )
-                        remaining = _preview_byte_budget(len(frame))
-                        queued_out = writer.transport.get_write_buffer_size()
-                        can_ship = (
-                            not queued_out
-                            and (remaining is None or remaining >= header_size_est)
-                        )
-                        # Start a wave if one EMA-sized batch still fits before next tick.
-                        can_afford_wave = time_to_next_ms >= (wave_est_ms + margin_ms)
-                        if queued_out:
-                            preview_result["stop_reason"] = "write_queue"
-                        elif not can_afford_wave:
-                            preview_result["stop_reason"] = "tick_deadline_margin"
-                        elif can_ship:
-                            order = self._preview_order(branches, header.tick // stride, predictor)
-                            preview_result = await self._expand_tree_and_send(
-                                tree, source, writer, netmon, header,
-                                decision.quality, preview_cutoff, rgb,
-                                share=share, remaining=remaining, order=order,
-                                budget_ms=preview_budget_ms,
-                                max_new=max(1, min(3, len(branches))) + path_depth - 1,
-                                path_depth=path_depth,
-                            )
-                            _note_expand_wave(preview_result["work_ms"])
-                        elif _depth1_missing() > 0:
-                            order = self._preview_order(branches, header.tick // stride, predictor)
-                            warm = tree.expand(
-                                source,
-                                order=order,
-                                budget_ms=min(preview_budget_ms, wave_est_ms),
-                                cutoff=preview_cutoff,
-                                max_new=min(_depth1_missing(), 2),
-                            )
-                            _note_expand_wave(warm["work_ms"])
-                            preview_result = {
-                                "work_ms": warm["work_ms"],
-                                "branch_ms": list(warm["branch_ms"]),
-                                "attempted": warm["attempted"],
-                                "sent": 0,
-                                "expanded": warm["expanded"],
-                                "stop_reason": (
-                                    "byte_budget" if warm["expanded"] else warm["stop_reason"]
-                                ),
-                            }
-                        else:
-                            preview_result["stop_reason"] = "byte_budget"
-                    elif branches:
-                        preview_result["stop_reason"] = "compute_budget_disabled"
-                    preview_work_ms.append(preview_result["work_ms"])
-                    preview_branch_ms.extend(preview_result["branch_ms"])
-                    preview_attempted.append(preview_result["attempted"])
-                    preview_sent.append(preview_result["sent"])
-                    preview_stops[preview_result["stop_reason"]] = (
-                        preview_stops.get(preview_result["stop_reason"], 0) + 1
-                    )
+                    remaining = _preview_byte_budget(len(frame))
+                if display_tick and tree is not None and (preview_task is None or preview_task.done()):
+                    cutoff = next_t + display_dt - self.preview_deadline_margin_ms / 1000
+                    if time.monotonic() < cutoff:
+                        order = self._preview_order(branches, source.tick // stride, predictor)
+                        preview_task = asyncio.create_task(build_previews(
+                            tree.fork(), tree.root, order, header,
+                            decision.quality if header is not None else self.quality, remaining, cutoff,
+                        ))
                 next_t += dt
-                # At most one more depth-1 warm wave after a display frame,
-                # EMA-gated so we do not start work that cannot finish before next_t.
-                if (
-                    display_tick
-                    and tree is not None
-                    and tree.root is not None
-                    and branches
-                ):
-                    warm_cutoff = next_t - margin_ms / 1000.0
-                    missing = _depth1_missing()
-                    spare_ms = (warm_cutoff - time.monotonic()) * 1000.0
-                    if missing > 0 and spare_ms >= min(wave_est_ms, dt * 1000.0 * 0.45):
-                        warm = tree.expand(
-                            source,
-                            order=self._preview_order(
-                                branches, source.tick // stride, predictor
-                            ),
-                            budget_ms=min(spare_ms, wave_est_ms),
-                            cutoff=warm_cutoff,
-                            max_new=min(missing, 2),
-                        )
-                        _note_expand_wave(warm["work_ms"])
-                        preview_attempted.append(warm["attempted"])
-                        preview_branch_ms.extend(warm["branch_ms"])
                 now = time.monotonic()
                 tick_work_ms.append((now - tick_started) * 1000.0)
                 if now > next_t:
@@ -539,8 +487,7 @@ class StreamServer:
                         "base_work_ms_p50=%s tick_work_ms_p50=%s preview_ms_p50=%s "
                         "preview_branch_ms_p50=%s preview_attempted=%d preview_sent=%d "
                         "tree_hits=%d tree_misses=%d tree_nodes=%s tree_depth1=%s "
-                        "tick_overruns=%d preview_stops=%s bytes_p50=%s "
-                        "spare_ms_p50=%s wave_est_ms=%.1f",
+                        "tick_overruns=%d preview_stops=%s bytes_p50=%s",
                         netmon.frames_sent_total,
                         sch["skipped"],
                         source.tick,
@@ -564,8 +511,6 @@ class StreamServer:
                         tick_overruns,
                         preview_stops,
                         _p50(frame_bytes),
-                        _p50(spare_ms_samples),
-                        expand_wave_ms_ema,
                     )
                     tree_hits = 0
                     tree_misses = 0
@@ -579,15 +524,20 @@ class StreamServer:
                     preview_attempted.clear()
                     preview_sent.clear()
                     preview_stops.clear()
-                    spare_ms_samples.clear()
                     tick_overruns = 0
                     frame_bytes.clear()
                     last_report = now
         finally:
-            video.close()
             reader_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await reader_task
+            try:
+                if preview_task is not None:
+                    await preview_task
+            finally:
+                if preview_source is not None:
+                    await asyncio.to_thread(preview_source.close)
+                video.close()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await reader_task
 
     def _preview_order(self, branches, tick: int, predictor: InputPredictor | None) -> list[int]:
         """Catalog indices to try this tick. branch_id stays 1-based into HELLO order."""
@@ -613,7 +563,7 @@ class StreamServer:
         remaining: int | None = None,
         order: list[int] | None = None,
         budget_ms: float = float("inf"),
-        max_new: int | None = 2,
+        max_new: int | None = None,
         path_depth: int = 1,
     ) -> dict:
         """Grow the standing tree, then send parent patches before descendants."""
@@ -629,46 +579,55 @@ class StreamServer:
         if tree.root is None:
             tree.reset(source.snapshot(), rgb, source.tick)
 
-        expand = tree.expand(
-            source, order=order, budget_ms=budget_ms, cutoff=cutoff,
-            max_new=max_new, follow_paths=path_depth > 1,
+        result = tree.expand(source, order=order, budget_ms=budget_ms, cutoff=cutoff, max_new=max_new)
+        sent, stop = await StreamServer._send_tree_previews(
+            tree, writer, netmon, base, quality, cutoff,
+            share=share, remaining=remaining, order=order, path_depth=path_depth,
         )
-        result["attempted"] = expand["attempted"]
-        result["expanded"] = expand["expanded"]
-        result["branch_ms"] = list(expand["branch_ms"])
-        result["stop_reason"] = expand["stop_reason"]
+        result["sent"] = sent
+        if stop != "all_branches":
+            result["stop_reason"] = stop
+        result["work_ms"] = (time.perf_counter() - started) * 1000.0
+        return result
 
+    @staticmethod
+    async def _send_tree_previews(
+        tree, writer, netmon, base, quality, cutoff, *, share=False, remaining=None,
+        order=None, path_depth=1, active=lambda: True,
+    ):
+        """Send available patches breadth-first and stop when the base changes."""
+        stop = "all_branches"
+        sent = 0
         header_size = len(pack_frame(base, b""))
         if remaining is not None and remaining < header_size:
-            result["stop_reason"] = "byte_budget"
-            result["work_ms"] = (time.perf_counter() - started) * 1000.0
-            return result
+            return 0, "byte_budget"
 
         sent_pixels: dict[bytes, int] = {}
         indices = order if order is not None else range(len(tree.branches))
 
-        def candidates(parent, path=()):
-            if len(path) >= path_depth:
-                return
-            ranked = indices
-            if path:
-                ranked = sorted(indices, key=lambda i: tree.branches[i] != parent.edge)
-            for index in ranked:
-                child = parent.children.get(tree.branches[index])
-                if child is not None:
+        def candidates():
+            frontier = deque([(tree.root, ())])
+            while frontier:
+                parent, path = frontier.popleft()
+                for index in indices:
+                    child = parent.children.get(tree.branches[index])
+                    if child is None:
+                        continue
                     child_path = (*path, index + 1)
                     yield parent, child, child_path
-                    if child.preview_sent:
-                        yield from candidates(child, child_path)
+                    if child.preview_sent and len(child_path) < path_depth:
+                        frontier.append((child, child_path))
 
-        for parent, child, path in candidates(tree.root):
+        for parent, child, path in candidates():
+            if not active():
+                return sent, "stale_root"
             if child.preview_sent:
                 continue
             if writer.transport.get_write_buffer_size():
-                result["stop_reason"] = "write_queue"
+                stop = "write_queue"
                 break
             if time.monotonic() >= cutoff:
-                result["stop_reason"] = "tick_deadline_margin"
+                stop = "tick_deadline_margin"
                 break
             flags = FLAG_SPECULATIVE
             branch_id = path[0]
@@ -683,7 +642,7 @@ class StreamServer:
                 flags |= FLAG_PREVIEW_PATH
                 image = pack_preview_path(path, image)
             if time.monotonic() >= cutoff:
-                result["stop_reason"] = "tick_deadline_margin"
+                stop = "tick_deadline_margin"
                 break
             header = FrameHeader(
                 child.tick, base.tick, base.input_seq, base.server_ts,
@@ -692,22 +651,21 @@ class StreamServer:
             frame = pack_frame(header, image)
             if remaining is not None:
                 if len(frame) > remaining:
-                    result["stop_reason"] = "byte_budget"
+                    stop = "byte_budget"
                     continue
                 remaining -= len(frame)
             writer.write(frame)
             child.preview_sent = True
-            result["sent"] += 1
+            sent += 1
             if share and alias is None and image and key is not None:
                 sent_pixels[key] = branch_id
             netmon.note_frame_sent(len(frame))
             if remaining is not None and remaining < header_size:
-                result["stop_reason"] = "byte_budget"
+                stop = "byte_budget"
                 break
             await asyncio.sleep(0)
 
-        result["work_ms"] = (time.perf_counter() - started) * 1000.0
-        return result
+        return sent, stop
 
     @staticmethod
     async def _send_previews(
@@ -764,15 +722,15 @@ def main() -> None:
         help="how to spend the preview budget: sticky-Markov rank (default) or round-robin",
     )
     p.add_argument("--preview-compute-budget-fraction", type=float, default=0.25,
-                   help="max fraction of a tick for tree growth; spare time only (default 0.25)")
+                   help="max fraction of a display interval for tree growth (default 0.25)")
     p.add_argument("--preview-tree-depth", type=int, default=2,
                    help="max speculative input depth to precompute (default 2)")
-    p.add_argument("--preview-tree-nodes", type=int, default=16,
-                   help="max nodes retained in the prediction tree (default 16)")
+    p.add_argument("--preview-tree-nodes", type=int,
+                   help="optional node cap within the configured depth and compute budget")
     p.add_argument("--tree-workers", type=int, default=4,
                    help="parallel mGBA worker processes for speculative tree expansion (default 4)")
     p.add_argument("--preview-deadline-margin-ms", type=float, default=1.0,
-                   help="time reserved before the next authoritative tick (default 1 ms)")
+                   help="time reserved before the next display frame (default 1 ms)")
     p.add_argument("--preview-network-headroom-fraction", type=float, default=0.9,
                    help="fraction of measured link headroom previews may consume (default 0.9)")
     p.add_argument("--fps", type=int, default=30, help="stub tick rate (mGBA always uses native timing)")

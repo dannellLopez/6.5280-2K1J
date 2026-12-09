@@ -61,7 +61,7 @@ def window(rom):
     client.main()
 
 
-async def relay(reader, writer, kbps):
+async def relay(reader, writer, kbps, delay_ms=40):
     """Pipeline propagation delay and FIFO serialization, preserving stream order."""
     loop = asyncio.get_running_loop()
     chunks = asyncio.Queue()
@@ -70,7 +70,7 @@ async def relay(reader, writer, kbps):
         try:
             while data := await reader.read(4096):
                 free = max(loop.time(), free) + len(data) / (kbps * 125)
-                chunks.put_nowait((free + .040, data))
+                chunks.put_nowait((free + delay_ms / 1000, data))
         finally:
             chunks.put_nowait((0, b''))
     receiving = asyncio.create_task(receive())
@@ -82,6 +82,9 @@ async def relay(reader, writer, kbps):
             await asyncio.sleep(max(0, due - loop.time()))
             writer.write(data)
             await writer.drain()
+    except ConnectionError:
+        # A timed trial can close the socket with queued chunks still in flight.
+        pass
     finally:
         receiving.cancel()
         await asyncio.gather(receiving, return_exceptions=True)

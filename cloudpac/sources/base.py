@@ -51,6 +51,10 @@ class FrameSource(ABC):
     def close(self) -> None:
         """Release external resources (emulator process, etc.)."""
 
+    def fork_for_speculation(self) -> FrameSource | None:
+        """Optionally create an independent emulator that accepts our snapshots."""
+        return None
+
     def expand_edges_parallel(
         self,
         parent_snapshot: Any,

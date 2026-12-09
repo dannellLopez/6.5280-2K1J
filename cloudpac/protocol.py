@@ -22,6 +22,10 @@ Message types
               seq:u32  client_ts:f64  count:u16  ids:u16[count]
               Optional trailing EDG1 extension: pressed/released edge counts
               and button ids, so taps survive coalesced samples.
+              TGT1 followed by target_tick:u32 can follow
+              the button list or EDG1 fields. The server queues that input
+              for the named display boundary and reports a retimed input
+              when the named tick is already past.
     FRAME     server -> client: FrameHeader + intra1 image bytes. mGBA may use
               pixel-exact zlib frame payloads (version 5).
               (4:4:4 chroma, 8x8 DCT, quantized zigzag RLE; see codec.py)
@@ -102,6 +106,8 @@ _MSG = struct.Struct("!BI")
 _INPUT_HEAD = struct.Struct("!IdH")  # seq, client_ts, count; ids follow, trailing bytes ignored
 _INPUT_EDGES_HEAD = struct.Struct("!4sHH")  # magic, pressed count, released count
 _INPUT_EDGES_MAGIC = b"EDG1"
+_INPUT_TARGET = struct.Struct("!4sI")
+_INPUT_TARGET_MAGIC = b"TGT1"
 _FRAME = struct.Struct("!IIIdIBB")
 _FEEDBACK = struct.Struct("!IIQI")
 _FEEDBACK_ECHO = struct.Struct("!d")  # optional trailing echo_server_ts
@@ -154,7 +160,7 @@ def unpack_hello(payload: bytes) -> dict:
     return json.loads(payload.decode())
 
 
-def pack_input(seq: int, buttons, client_ts: float, *, pressed=(), released=()) -> bytes:
+def pack_input(seq: int, buttons, client_ts: float, *, pressed=(), released=(), target_tick=None) -> bytes:
     ids = tuple(int(b) for b in buttons)
     pressed_ids = tuple(sorted({int(b) for b in pressed}))
     released_ids = tuple(sorted({int(b) for b in released}))
@@ -172,10 +178,12 @@ def pack_input(seq: int, buttons, client_ts: float, *, pressed=(), released=()) 
             payload += struct.pack(f"!{len(pressed_ids)}H", *pressed_ids)
         if released_ids:
             payload += struct.pack(f"!{len(released_ids)}H", *released_ids)
+    if target_tick is not None:
+        payload += _INPUT_TARGET.pack(_INPUT_TARGET_MAGIC, target_tick)
     return pack_message(MSG_INPUT, payload)
 
 
-def unpack_input(payload: bytes, *, with_edges: bool = False):
+def unpack_input(payload: bytes, *, with_edges: bool = False, with_target: bool = False):
     """Decode an input sample, optionally returning pressed/released edges.
 
     Legacy callers retain the original three-field result. Older payloads have
@@ -204,9 +212,18 @@ def unpack_input(payload: bytes, *, with_edges: bool = False):
             raise ValueError("short INPUT edge ids")
         pressed = struct.unpack_from(f"!{pressed_count}H", payload, edge_head_end) if pressed_count else ()
         released = struct.unpack_from(f"!{released_count}H", payload, pressed_end) if released_count else ()
+        end = released_end
+    result = (seq, float(client_ts), ids)
     if with_edges:
-        return seq, float(client_ts), ids, pressed, released
-    return seq, float(client_ts), ids
+        result += (pressed, released)
+    if with_target:
+        target = None
+        if payload[end:end + 4] == _INPUT_TARGET_MAGIC:
+            if len(payload) < end + _INPUT_TARGET.size:
+                raise ValueError("short INPUT target")
+            _, target = _INPUT_TARGET.unpack_from(payload, end)
+        result += (target,)
+    return result
 
 
 def pack_frame(header: FrameHeader, image: bytes) -> bytes:
