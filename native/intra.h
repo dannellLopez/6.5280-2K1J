@@ -12,8 +12,8 @@ extern "C" {
    intra_encode / intra_decode are stateless: every frame is a full intra picture.
    A stream keeps the last frame's quantized blocks and may send only the blocks
    that changed. Create one stream for the encoder and another for the decoder.
-   intra_isa returns "avx2", "neon", or "scalar". The first call starts the
-   worker threads (INTRA_THREADS, default 8).
+   intra_isa returns "avx2", "neon", or "scalar". INTRA_THREADS sets the
+   total codec thread count (default 1).
 */
 #if defined(_WIN32) && defined(INTRA_BUILD)
 #define INTRA_API __declspec(dllexport)

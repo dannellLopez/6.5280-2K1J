@@ -1291,7 +1291,7 @@ void native_prepare(int quality, int sampling = kSampling444) {
     NativeCodec& codec = native_codec();
     if (codec.pool == nullptr) {
         select_isa();
-        int threads = 8;
+        int threads = 1;
         if (const char* env = std::getenv("INTRA_THREADS")) threads = std::max(1, std::atoi(env));
         codec.pool = new Pool(threads);
         g_pool = threads > 1 ? codec.pool : nullptr;
