@@ -48,7 +48,7 @@ from .protocol import (
     unpack_hello,
     unpack_input,
 )
-from .predictor import InputPredictor
+from .predictor import PREDICTORS, InputPredictor, PredictionStats, make_predictor
 from .scheduler import FrameScheduler
 from .sources import FrameSource, make_source
 from .spectree import PredictionTree
@@ -93,6 +93,7 @@ class StreamServer:
         preview_tree_depth: int = 2,
         preview_tree_nodes: int | None = None,
         preview_delta: bool = False,
+        predictor: str = "markov",
     ) -> None:
         self.source_factory = source_factory
         self.host, self.port = host, port
@@ -114,6 +115,8 @@ class StreamServer:
             raise ValueError("preview_tree_depth must be >= 1")
         if preview_tree_nodes is not None and preview_tree_nodes < 1:
             raise ValueError("preview_tree_nodes must be >= 1")
+        if predictor not in PREDICTORS:
+            raise ValueError(f"predictor must be one of {PREDICTORS}")
         self.stream_budget_kbps = stream_budget_kbps
         self.preview_compute_budget_fraction = float(preview_compute_budget_fraction)
         self.preview_deadline_margin_ms = float(preview_deadline_margin_ms)
@@ -124,6 +127,7 @@ class StreamServer:
         self.preview_tree_depth = int(preview_tree_depth)
         self.preview_tree_nodes = preview_tree_nodes
         self.preview_delta = bool(preview_delta)
+        self.predictor_kind = predictor
         self.scheduler_mode = scheduler
         self._server: asyncio.base_events.Server | None = None
 
@@ -195,6 +199,7 @@ class StreamServer:
                     codec=CODEC_ID, controls=catalog.to_json(),
                     preview_buttons=branches, preview_alias_v1=share,
                     preview_rebase_v1=rebase, preview_delta_v1=delta,
+                    predictor=self.predictor_kind,
                     preview_path_depth=path_depth, stream_budget_kbps=self.stream_budget_kbps,
                     input_status=True, input_tick=True, timed_input_v1=True,
                     scheduler=self.scheduler_mode, quality=self.quality,
@@ -275,7 +280,10 @@ class StreamServer:
 
         reader_task = asyncio.create_task(read_loop())
         video = StreamCodec(keyframe_interval=self.keyframe_interval)
-        predictor = InputPredictor() if branches else None
+        predictor = (make_predictor(self.predictor_kind, catalog, legal=source.legal_buttons)
+                     if branches else None)
+        prediction = PredictionStats()
+        previous_held = frozenset()
         tree = (
             PredictionTree(
                 branches=branches,
@@ -413,6 +421,12 @@ class StreamServer:
                     rgb = None
                 emu_ms.append((time.perf_counter() - t_emu) * 1000.0)
                 if display_tick and predictor is not None:
+                    # Where did the predictor put the input that actually arrived?
+                    actual = tuple(sorted(held_buttons))
+                    order = [index for index, _p in predictor.rank(branches)]
+                    prediction.record(order.index(branches.index(actual)) if actual in branches else None,
+                                      changed=held_buttons != previous_held)
+                    previous_held = held_buttons
                     predictor.observe(held_buttons)
                 if sample_seq > applied_seq:
                     applied_seq = sample_seq
@@ -500,7 +514,8 @@ class StreamServer:
                         "preview_branch_ms_p50=%s preview_attempted=%d preview_sent=%d "
                         "tree_hits=%d tree_misses=%d tree_nodes=%s tree_depth1=%s "
                         "tick_overruns=%d preview_stops=%s bytes_p50=%s "
-                        "preview_delta=%s preview_bytes_mean=%s preview_bytes_total=%d",
+                        "preview_delta=%s preview_bytes_mean=%s preview_bytes_total=%d "
+                        "predictor=%s predictor_top1=%s predictor_changes_top1=%s tree_hit_rate=%s",
                         netmon.frames_sent_total,
                         sch["skipped"],
                         source.tick,
@@ -527,6 +542,10 @@ class StreamServer:
                         delta,
                         round(sum(preview_bytes) / len(preview_bytes)) if preview_bytes else None,
                         sum(preview_bytes),
+                        self.predictor_kind,
+                        prediction.summary()["top1_rate"],
+                        prediction.summary()["changes_top1_rate"],
+                        round(tree_hits / (tree_hits + tree_misses), 3) if tree_hits + tree_misses else None,
                     )
                     tree_hits = 0
                     tree_misses = 0
@@ -553,6 +572,8 @@ class StreamServer:
                 if preview_source is not None:
                     await asyncio.to_thread(preview_source.close)
                 video.close()
+                if predictor is not None:
+                    log.info("predictor=%s %s", self.predictor_kind, prediction.summary())
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await reader_task
 
@@ -671,6 +692,8 @@ def main() -> None:
     p.add_argument("--share-previews", action="store_true", help="reuse identical nonempty sibling patches")
     p.add_argument("--preview-delta", action="store_true",
                    help="send previews as only the 8x8 blocks that differ from the parent frame")
+    p.add_argument("--predictor", choices=PREDICTORS, default="markov",
+                   help="next-input model that orders speculative branches (default markov)")
     p.add_argument("--stream-budget-kbps", type=int, default=0,
                    help="per-tick stream budget for admitting previews; confirmed frames always go first")
     p.add_argument(
@@ -744,6 +767,7 @@ def main() -> None:
         preview_tree_depth=args.preview_tree_depth,
         preview_tree_nodes=args.preview_tree_nodes,
         preview_delta=args.preview_delta,
+        predictor=args.predictor,
     )
 
     async def run() -> None:

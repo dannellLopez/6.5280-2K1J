@@ -207,6 +207,14 @@ class StubPacman(FrameSource):
             s.dots = DOT_TEMPLATE
             self._new_round()
 
+    def legal_buttons(self) -> frozenset[int]:
+        """Direction buttons whose next maze cell is open from Pac-Man's tile."""
+        row, col = self._s.pac
+        return frozenset(
+            button for button, action in _BUTTON_ACTION.items()
+            if _open(row + DELTAS[action][0], col + DELTAS[action][1])
+        )
+
     def _move_pac(self) -> None:
         s = self._s
         s.pac_prev = s.pac
