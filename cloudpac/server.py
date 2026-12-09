@@ -267,6 +267,14 @@ class StreamServer:
             )
             if branches else None
         )
+        # Pre-spawn speculative workers so the first expand wave is not a
+        # multi-hundred-ms process launch that poisons scheduling.
+        ensure_pool = getattr(source, "_ensure_pool", None)
+        if branches and callable(ensure_pool):
+            try:
+                ensure_pool()
+            except Exception:
+                log.exception("tree worker pool warm-up failed")
         dt = 1.0 / getattr(source, "native_fps", self.fps)
         display_dt = stride * dt
         next_t = time.monotonic()
@@ -288,6 +296,33 @@ class StreamServer:
         tick_overruns = 0
         last_bytes: int | None = None
         held_buttons = frozenset()
+        # EMA of one expand-wave wall time. Gate new waves so a parallel batch
+        # cannot start unless it still fits before the next authoritative tick.
+        expand_wave_ms_ema = 12.0
+        header_size_est = 64
+        spare_ms_samples: list[float] = []
+
+        def _preview_byte_budget(confirmed_len: int) -> int | None:
+            # Confirmed frames always win. Admit previews from stream budget only;
+            # measured link headroom is often ~0 right after a large confirmed frame.
+            if not self.stream_budget_kbps:
+                return None
+            return max(0, int(self.stream_budget_kbps * 125 * display_dt) - confirmed_len)
+
+        def _note_expand_wave(work_ms: float) -> None:
+            nonlocal expand_wave_ms_ema
+            if work_ms <= 0:
+                return
+            # Ignore pool-spawn outliers so one cold wave cannot permanently
+            # exceed the tick and freeze further expansion.
+            capped = min(work_ms, display_dt * 1000.0 * 0.45)
+            expand_wave_ms_ema = 0.7 * expand_wave_ms_ema + 0.3 * capped
+
+        def _depth1_missing() -> int:
+            if tree is None or tree.root is None:
+                return 0
+            return max(0, len(branches) - len(tree.root.children))
+
         try:
             while not reader_task.done():
                 tick_started = time.monotonic()
@@ -343,6 +378,12 @@ class StreamServer:
                     "expanded": 0,
                 }
                 scheduled_next_tick = next_t + dt
+                # Cutoff is a small fixed margin before the next tick. Whether we
+                # *start* a wave also requires room for the EMA wave cost so a
+                # parallel expand cannot begin unless it still fits.
+                margin_ms = max(1.0, self.preview_deadline_margin_ms)
+                wave_est_ms = min(max(8.0, expand_wave_ms_ema), display_dt * 1000.0 * 0.45)
+                preview_cutoff = scheduled_next_tick - margin_ms / 1000.0
                 if decision is None:
                     # The input and simulation tick still count. Leave the codec reference alone.
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
@@ -377,42 +418,62 @@ class StreamServer:
                     netmon.note_frame_sent(len(frame))
                     base_work_ms.append((time.perf_counter() - base_started) * 1000.0)
                     if tree is not None and self.preview_compute_budget_fraction > 0:
-                        # Authoritative cadence wins: only grow the tree with
-                        # time still left before the next tick. Speculative
-                        # work must never push confirmed frames late.
-                        preview_cutoff = scheduled_next_tick - self.preview_deadline_margin_ms / 1000.0
-                        spare_ms = max(0.0, (preview_cutoff - time.monotonic()) * 1000.0)
+                        # Authoritative cadence wins. Prefer expand+send when
+                        # bytes remain; otherwise one gated depth-1 warm wave.
+                        # Room left before the next tick (not before cutoff).
+                        time_to_next_ms = max(
+                            0.0, (scheduled_next_tick - time.monotonic()) * 1000.0
+                        )
+                        spare_ms = max(0.0, time_to_next_ms - margin_ms)
+                        spare_ms_samples.append(spare_ms)
                         preview_budget_ms = min(
-                            dt * 1000.0 * self.preview_compute_budget_fraction,
+                            display_dt * 1000.0 * self.preview_compute_budget_fraction,
                             spare_ms,
                         )
-                        if writer.transport.get_write_buffer_size():
+                        remaining = _preview_byte_budget(len(frame))
+                        queued_out = writer.transport.get_write_buffer_size()
+                        can_ship = (
+                            not queued_out
+                            and (remaining is None or remaining >= header_size_est)
+                        )
+                        # Start a wave if one EMA-sized batch still fits before next tick.
+                        can_afford_wave = time_to_next_ms >= (wave_est_ms + margin_ms)
+                        if queued_out:
                             preview_result["stop_reason"] = "write_queue"
-                        elif spare_ms < 2.0 or preview_budget_ms < 2.0:
+                        elif not can_afford_wave:
                             preview_result["stop_reason"] = "tick_deadline_margin"
-                        else:
-                            remaining = None
-                            if self.stream_budget_kbps:
-                                remaining = max(0, int(self.stream_budget_kbps * 125 * display_dt) - len(frame))
-                            sample = netmon.sample()
-                            if sample.bw_down_kbps is not None:
-                                base_rate_kbps = last_bytes / display_dt * 8.0 / 1000.0
-                                headroom_kbps = max(0.0, sample.bw_down_kbps - base_rate_kbps)
-                                link_remaining = int(
-                                    headroom_kbps * self.preview_network_headroom_fraction
-                                    * 125.0 * display_dt
-                                )
-                                remaining = (link_remaining if remaining is None
-                                             else min(remaining, link_remaining))
+                        elif can_ship:
                             order = self._preview_order(branches, header.tick // stride, predictor)
                             preview_result = await self._expand_tree_and_send(
                                 tree, source, writer, netmon, header,
                                 decision.quality, preview_cutoff, rgb,
                                 share=share, remaining=remaining, order=order,
                                 budget_ms=preview_budget_ms,
-                                # One sibling wave per tick (parallel across tree workers).
-                                max_new=max(2, len(branches)),
+                                max_new=max(1, min(3, len(branches))),
                             )
+                            _note_expand_wave(preview_result["work_ms"])
+                        elif _depth1_missing() > 0:
+                            order = self._preview_order(branches, header.tick // stride, predictor)
+                            warm = tree.expand(
+                                source,
+                                order=order,
+                                budget_ms=min(preview_budget_ms, wave_est_ms),
+                                cutoff=preview_cutoff,
+                                max_new=min(_depth1_missing(), 2),
+                            )
+                            _note_expand_wave(warm["work_ms"])
+                            preview_result = {
+                                "work_ms": warm["work_ms"],
+                                "branch_ms": list(warm["branch_ms"]),
+                                "attempted": warm["attempted"],
+                                "sent": 0,
+                                "expanded": warm["expanded"],
+                                "stop_reason": (
+                                    "byte_budget" if warm["expanded"] else warm["stop_reason"]
+                                ),
+                            }
+                        else:
+                            preview_result["stop_reason"] = "byte_budget"
                     elif branches:
                         preview_result["stop_reason"] = "compute_budget_disabled"
                     preview_work_ms.append(preview_result["work_ms"])
@@ -422,16 +483,41 @@ class StreamServer:
                     preview_stops[preview_result["stop_reason"]] = (
                         preview_stops.get(preview_result["stop_reason"], 0) + 1
                     )
-                tick_work_ms.append((time.monotonic() - tick_started) * 1000.0)
                 next_t += dt
+                # At most one more depth-1 warm wave after a display frame,
+                # EMA-gated so we do not start work that cannot finish before next_t.
+                if (
+                    display_tick
+                    and tree is not None
+                    and tree.root is not None
+                    and branches
+                ):
+                    warm_cutoff = next_t - margin_ms / 1000.0
+                    missing = _depth1_missing()
+                    spare_ms = (warm_cutoff - time.monotonic()) * 1000.0
+                    if missing > 0 and spare_ms >= min(wave_est_ms, dt * 1000.0 * 0.45):
+                        warm = tree.expand(
+                            source,
+                            order=self._preview_order(
+                                branches, source.tick // stride, predictor
+                            ),
+                            budget_ms=min(spare_ms, wave_est_ms),
+                            cutoff=warm_cutoff,
+                            max_new=min(missing, 2),
+                        )
+                        _note_expand_wave(warm["work_ms"])
+                        preview_attempted.append(warm["attempted"])
+                        preview_branch_ms.extend(warm["branch_ms"])
                 now = time.monotonic()
+                tick_work_ms.append((now - tick_started) * 1000.0)
                 if now > next_t:
                     tick_overruns += 1
                 # If we fell far behind, skip catch-up bursts (they feel like
                 # stutter). Drop to a fresh cadence instead of sending a wad.
                 if next_t < now - 2 * dt:
                     next_t = now
-                await asyncio.sleep(max(0.0, next_t - now))
+                await asyncio.sleep(max(0.0, next_t - time.monotonic()))
+                now = time.monotonic()
                 if now - last_report > 5:
                     s = netmon.sample().summary()
                     sch = scheduler.summary()
@@ -442,7 +528,8 @@ class StreamServer:
                         "base_work_ms_p50=%s tick_work_ms_p50=%s preview_ms_p50=%s "
                         "preview_branch_ms_p50=%s preview_attempted=%d preview_sent=%d "
                         "tree_hits=%d tree_misses=%d tree_nodes=%s tree_depth1=%s "
-                        "tick_overruns=%d preview_stops=%s bytes_p50=%s",
+                        "tick_overruns=%d preview_stops=%s bytes_p50=%s "
+                        "spare_ms_p50=%s wave_est_ms=%.1f",
                         netmon.frames_sent_total,
                         sch["skipped"],
                         source.tick,
@@ -466,6 +553,8 @@ class StreamServer:
                         tick_overruns,
                         preview_stops,
                         _p50(frame_bytes),
+                        _p50(spare_ms_samples),
+                        expand_wave_ms_ema,
                     )
                     tree_hits = 0
                     tree_misses = 0
@@ -479,6 +568,7 @@ class StreamServer:
                     preview_attempted.clear()
                     preview_sent.clear()
                     preview_stops.clear()
+                    spare_ms_samples.clear()
                     tick_overruns = 0
                     frame_bytes.clear()
                     last_report = now
