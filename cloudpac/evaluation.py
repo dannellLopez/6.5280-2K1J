@@ -89,6 +89,12 @@ def summarize(events):
             'candidate_tick': item.get('preview_tick') if ready else window.get('candidate_tick') if window else None,
             'candidate_age_ms': item.get('preview_age_ms') if ready else window.get('candidate_age_ms') if window else None,
         })
+    # A hit is an input whose exact preview was ready. Inputs that change the held
+    # buttons are the informative ones; repeating the same hold is easy to predict.
+    changed = [row for previous, row in zip([None, *preview_inputs], preview_inputs)
+               if previous is None or row['buttons'] != previous['buttons']]
+    hits = sum(row['outcome'] == 'ready' for row in preview_inputs)
+    change_hits = sum(row['outcome'] == 'ready' for row in changed)
     stride = start['metadata'].get('server', {}).get('frame_stride', 1)
     boundaries = [event for event in input_ticks if event['tick'] % stride == 0]
     preview_outcomes = {}
@@ -129,6 +135,10 @@ def summarize(events):
         'input_to_preview_ready_ms': distribution([i['preview_ready'] for i in inputs.values() if 'preview_ready' in i]),
         'input_to_preview_presentation_ms': distribution([i['preview_presented'] for i in inputs.values() if 'preview_presented' in i]),
         'preview_input_outcomes': preview_outcomes,
+        'predictor': start['metadata'].get('server', {}).get('predictor'),
+        'preview_hit_rate': hits / len(preview_inputs) if preview_inputs else None,
+        'preview_hit_rate_on_changes': change_hits / len(changed) if changed else None,
+        'preview_hits': hits, 'preview_inputs_changed': len(changed),
         'preview_per_input': preview_inputs,
         'preview_ready_ahead_of_confirmed_decode_ms': distribution(preview_to_decode),
         'preview_presentation_ahead_of_confirmed_ms': distribution(preview_to_present),

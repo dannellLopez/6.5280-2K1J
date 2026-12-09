@@ -148,7 +148,7 @@ async def trial(args, profile, trace, path, depth):
     server = TrialServer(pacman, host="127.0.0.1", port=0, scheduler="off",
                          speculative_branches=5 if depth else 0, preview_tree_depth=max(1, depth),
                          share_previews=True, stream_budget_kbps=profile["downlink_kbps"],
-                         preview_compute_budget_fraction=.45)
+                         preview_compute_budget_fraction=.45, predictor=args.predictor)
     await server.start()
     try:
         async with forward(server.port, profile["downlink_kbps"], profile["injected_one_way_ms"]) as port:
@@ -209,10 +209,11 @@ def measure_trial(path, interval_ms):
     latencies = sorted(ms * 1000 for ms, _ in shown)
     bundle_sizes = sorted(bundles.values())
     ready_ms = [(first_ready[s] - t) * 1000 for s, t in changes.items() if s in first_ready]
+    hit_rate = sum(s in first_ready for s in changes) / len(changes) if changes else None
     end = events[-1]
     if end["event"] != "end" or end["reason"] != "duration":
         raise RuntimeError(f"Trial did not reach its scheduled duration: {path}")
-    return dict(changes=len(changes), shown=len(shown), preview_first=sum(spec for _, spec in shown),
+    return dict(changes=len(changes), preview_hit_rate=hit_rate, shown=len(shown), preview_first=sum(spec for _, spec in shown),
                 preview_ready_by_deadline=sum(ms <= interval_ms for ms in ready_ms),
                 preview_ready_p50_ms=statistics.median(ready_ms) if ready_ms else None,
                 preview_bytes=preview_bytes, reused_patches=reused_patches,
@@ -251,11 +252,13 @@ async def main(args):
             for depth in modes if rep % 2 == 0 else reversed(modes):
                 path = args.output / f"rtt{target:g}-rate{kbps:g}-d{depth}-r{rep}.jsonl"
                 await trial(args, profile, trace, path, depth)
-                row = dict(**profile, depth=depth, repeat=rep, **measure_trial(path, profile["interval_ms"]))
+                row = dict(**profile, predictor=args.predictor, depth=depth, repeat=rep, **measure_trial(path, profile["interval_ms"]))
                 results.append(row)
                 (args.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
                 print(f"{path.stem}: {row['input_to_flip_p50_ms'] or 0:.1f} ms median, "
-                      f"{row['shown']}/{row['changes']} exact, {row['preview_first']} previews first", flush=True)
+                      f"{row['shown']}/{row['changes']} exact, {row['preview_first']} previews first, "
+                      f"hit rate {row['preview_hit_rate'] if row['preview_hit_rate'] is None else round(row['preview_hit_rate'], 2)}",
+                      flush=True)
 
 
 if __name__ == "__main__":
@@ -267,6 +270,8 @@ if __name__ == "__main__":
     parser.add_argument("--bundle-bytes", type=int, default=45000)
     parser.add_argument("--processing-margin-ms", type=float, default=4)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--predictor", choices=("markov", "pacman"), default="markov",
+                        help="server input predictor that orders speculative branches")
     arguments = parser.parse_args()
     if (any(not math.isfinite(r) or r <= 0 for r in arguments.rtt_ms)
             or any(b <= 0 for b in arguments.downlink_kbps)

@@ -111,6 +111,9 @@ a smoke test has too few inputs for a reliable tail-latency estimate.
 | `first_presentation_ms` | Session start to first presented frame; report startup separately. |
 | `decode_time_ms` | Time spent decoding each authoritative frame. |
 | `application_kbit_s` | Received FRAME messages, including their protocol headers, divided by session duration. Excludes TCP/IP, input, status, and feedback overhead. |
+| `predictor` | Server input predictor (`markov` or `pacman`), from HELLO. |
+| `preview_hit_rate`, `preview_hits` | Share of inputs whose exact preview was ready before the confirmed frame. |
+| `preview_hit_rate_on_changes`, `preview_inputs_changed` | The same, only for inputs that change the held buttons. Repeating a hold is easy for any predictor, so compare predictors here. |
 
 All durations use the client's monotonic clock. No clock synchronization is
 needed for input-to-decode/presentation latency. GUI input timing begins when
@@ -127,6 +130,43 @@ gameplay. Do not claim automatic detection of visible gameplay response.
 The legacy console/HUD `input_to_frame_ms` remains a decode metric, not a display
 metric. Evaluation mode fixes its old attribution behavior: a later frame no
 longer counts all earlier pending inputs as answered.
+
+## Input predictor
+
+The server ranks the speculative branches with a predictor, so that when compute
+or bytes run out the likeliest inputs are previewed first. `--predictor markov`
+(default) is the sticky Markov model learned online from the session.
+`--predictor pacman` is a fixed Pac-Man prior: keep the held direction, then turn
+at a junction, then release, and reverse least often. A source that can see its
+maze (`FrameSource.legal_buttons`, implemented by the stub) also lets it drop wall
+moves, boost the turns that are open and discount a blocked keep. The mGBA source
+exposes no RAM, so on `pacman.gba` the Pac-Man predictor ranks by direction
+persistence alone.
+
+Both predictors only reorder the branches. When the budget covers every branch
+the order does not change which previews exist, so expect a difference only where
+preview compute or bytes are the limit (`--preview-compute-budget-fraction`,
+`--stream-budget-kbps`, a deeper tree). The prior also assumes the player rarely
+reverses; a trace that alternates left and right every few ticks, like the one
+`tools/model_sweep.py` writes, is the case it handles worst.
+
+The server logs `predictor_top1` and `predictor_changes_top1` (how often the
+actual input was ranked first, overall and on changes), `tree_hit_rate` (inputs
+whose child was already expanded) and a session total on disconnect. The client
+log yields `preview_hit_rate` and `preview_hit_rate_on_changes` in the summary.
+
+Compare the two on the same trace:
+
+```bash
+for p in markov pacman; do
+  python -m tools.model_sweep --output captures/predictor-$p --predictor $p \
+    --rtt-ms 60 --repeats 3
+done
+```
+
+`results.json` carries `predictor` and `preview_hit_rate` per row. For a single
+session, pass `--predictor` to `cloudpac.server` or `cloudpac.play` and read the
+hit rates from the client's `--evaluation` summary.
 
 ## Logging and reproducibility
 
