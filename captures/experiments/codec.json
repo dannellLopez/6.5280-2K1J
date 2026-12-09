@@ -1,0 +1,110 @@
+{
+  "source": "mgba",
+  "frames": 400,
+  "stride": 3,
+  "quality": 90,
+  "max_colors_in_a_frame": 9,
+  "results": [
+    {
+      "codec": "pixel-exact",
+      "frames": 400,
+      "bytes": {
+        "mean": 3978.4,
+        "p50": 4004,
+        "p95": 4181,
+        "max": 4221
+      },
+      "total_bytes": 1591376,
+      "encode_ms": {
+        "mean": 0.3,
+        "p50": 0.2804510004352778,
+        "p95": 0.3373400031705387,
+        "max": 0.8960900013335049
+      },
+      "decode_ms": {
+        "mean": 0.1,
+        "p50": 0.1307299971813336,
+        "p95": 0.1621999981580302,
+        "max": 0.2882000044337474
+      },
+      "max_abs_error": 0,
+      "lossless": true,
+      "by_kind": {
+        "pixel-exact": {
+          "count": 400,
+          "mean_bytes": 3978
+        }
+      }
+    },
+    {
+      "codec": "palette",
+      "frames": 400,
+      "bytes": {
+        "mean": 662.9,
+        "p50": 615,
+        "p95": 2682,
+        "max": 2898
+      },
+      "total_bytes": 265165,
+      "encode_ms": {
+        "mean": 0.2,
+        "p50": 0.15759999951114878,
+        "p95": 0.2234900020994246,
+        "max": 0.4608489980455488
+      },
+      "decode_ms": {
+        "mean": 0.1,
+        "p50": 0.13372999819694087,
+        "p95": 0.16728999617043883,
+        "max": 0.49327000306220725
+      },
+      "max_abs_error": 0,
+      "lossless": true,
+      "by_kind": {
+        "palette-intra": {
+          "count": 27,
+          "mean_bytes": 2711
+        },
+        "palette-inter": {
+          "count": 373,
+          "mean_bytes": 515
+        }
+      }
+    },
+    {
+      "codec": "dct",
+      "frames": 400,
+      "bytes": {
+        "mean": 4663.5,
+        "p50": 3270,
+        "p95": 32260,
+        "max": 33335
+      },
+      "total_bytes": 1865401,
+      "encode_ms": {
+        "mean": 0.7,
+        "p50": 0.6442399972002022,
+        "p95": 2.299239997228142,
+        "max": 2.431968998280354
+      },
+      "decode_ms": {
+        "mean": 0.5,
+        "p50": 0.4428200045367703,
+        "p95": 1.3579799997387454,
+        "max": 1.502580002124887
+      },
+      "max_abs_error": 35,
+      "lossless": false,
+      "by_kind": {
+        "dct-intra": {
+          "count": 27,
+          "mean_bytes": 32361
+        },
+        "dct-inter": {
+          "count": 373,
+          "mean_bytes": 2659
+        }
+      }
+    }
+  ]
+}
