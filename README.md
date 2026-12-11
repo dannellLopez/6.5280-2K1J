@@ -1,4 +1,4 @@
-# 6.5280-2K1J — Cloud-gaming networks project
+# 6.5280 (Cloudpac) — Cloud-gaming networks project
 
 A server hosts a game (simplified to pacman), captures a frame every tick, encodes it and
 streams it over the network. A thin client on the player's machine displays the
