@@ -59,6 +59,7 @@ async def play(ws, args):
             run = asyncio.create_task(client.run())
             valid = {b.id for b in controls.buttons}
             held = frozenset()
+            edges = [set(), set()]  # pressed, released since the last sample
 
             async def inputs():
                 nonlocal held
@@ -67,9 +68,21 @@ async def play(ws, args):
                         ids = normalize_held(controls.mode, valid, json.loads(message)["held"])
                     except Exception:
                         continue
-                    if ids != held:
-                        client.send_buttons(tuple(sorted(ids)), pressed=ids - held, released=held - ids)
-                        held = ids
+                    edges[0] |= ids - held
+                    edges[1] |= held - ids
+                    held = ids
+
+            async def sampler():
+                # Like the desktop client: send the held set every input tick, even when
+                # nothing changed, because the playout schedule advances on these samples.
+                dt = 1.0 / max(1, float(params.get("input_fps", params.get("fps", 60))))
+                nxt = time.monotonic()
+                while not run.done():
+                    nxt += dt
+                    await asyncio.sleep(max(0, nxt - time.monotonic()))
+                    pressed, released = tuple(edges[0]), tuple(edges[1])
+                    edges[0].clear(); edges[1].clear()
+                    client.send_buttons(tuple(sorted(held)), pressed=pressed, released=released)
 
             async def video():
                 drawn, dt = None, 1.0 / float(params.get("display_fps", params.get("fps", 60)))
@@ -84,7 +97,7 @@ async def play(ws, args):
                     if client.closed is not None and client.closed.is_set():
                         break
 
-            tasks = [asyncio.create_task(inputs()), asyncio.create_task(video())]
+            tasks = [asyncio.create_task(inputs()), asyncio.create_task(sampler()), asyncio.create_task(video())]
             try:
                 await asyncio.wait(tasks + [run], timeout=MAX_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             finally:
