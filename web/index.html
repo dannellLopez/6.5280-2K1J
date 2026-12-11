@@ -43,8 +43,8 @@ function connect(){
         if(h.type==="hello"){$("c_"+m).width=h.width;$("c_"+m).height=h.height;setup(h)}return}
       const bmp=await createImageBitmap(e.data);ctx.drawImage(bmp,0,0);bmp.close();stat[m].n++;
       const now=performance.now();if(now-stat[m].t>1000){setStatus(m,`${stat[m].n} fps`);stat[m]={n:0,t:now}}};
-    ws.onclose=()=>setStatus(m,"disconnected (5 min limit or server restart)");
-    ws.onerror=()=>setStatus(m,"could not connect");
+    ws.onclose=()=>socks[m]===ws&&setStatus(m,"disconnected (5 min limit or server restart)");
+    ws.onerror=()=>socks[m]===ws&&setStatus(m,"could not connect");
   });
 }
 function setup(h){
@@ -58,7 +58,9 @@ function setup(h){
     el.onpointerdown=on;el.onpointerup=off;el.onpointerleave=()=>{if(held.has(b.id))off()};pad.append(el)});
 }
 function send(){const m=JSON.stringify({held:[...held]});MODES.forEach(k=>{if(socks[k]&&socks[k].readyState===1)socks[k].send(m)})}
-addEventListener("keydown",e=>{const id=keymap.get(e.key.toLowerCase());if(id!==undefined){e.preventDefault();if(!held.has(id)){held.add(id);send()}}});
-addEventListener("keyup",e=>{const id=keymap.get(e.key.toLowerCase());if(id!==undefined&&held.delete(id))send()});
+const typing=e=>e.target&&e.target.tagName==="INPUT"&&e.target.type==="text";
+addEventListener("blur",()=>{if(held.size){held.clear();send()}});
+addEventListener("keydown",e=>{if(typing(e))return;const id=keymap.get(e.key.toLowerCase());if(id!==undefined){e.preventDefault();if(!held.has(id)){held.add(id);send()}}});
+addEventListener("keyup",e=>{if(typing(e))return;const id=keymap.get(e.key.toLowerCase());if(id!==undefined&&held.delete(id))send()});
 $("go").onclick=connect;if(q.get("server"))connect();
 </script></body></html>

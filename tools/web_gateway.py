@@ -22,7 +22,7 @@ from cloudpac.client import StreamClient
 from cloudpac.controls import normalize_held
 from tools.model_sweep import forward
 
-MAX_SESSIONS = 6
+MAX_SESSIONS = 10
 MAX_SECONDS = 300
 sessions = 0
 
