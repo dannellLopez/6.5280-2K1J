@@ -51,7 +51,7 @@ function connect(){
 }
 function showStats(m,h){
   const l=h.input_to_frame_ms||{},f=(v,u)=>v==null?"–":v+u;
-  const rows=[["Input → confirmed frame, median",f(l.p50," ms")],["Input → confirmed frame, 95th pct",f(l.p95," ms")],
+  const rows=[["Input → confirmed frame, median",f(l.p50," ms")],
    ["Input → speculative preview, median",f(h.input_to_preview_ready_ms_p50," ms")],
    ["Preview frames received",h.preview_frame_received??h.preview_frames_received],["Inputs with a preview",h.inputs_previewed],
    ["Confirmed frame rate",f(h.fps," fps")],["Downstream bandwidth",f(h.kbit_per_s," kbit/s")]];
