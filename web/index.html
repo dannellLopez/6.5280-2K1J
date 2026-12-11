@@ -51,10 +51,12 @@ function connect(){
 }
 function showStats(m,h){
   const l=h.input_to_frame_ms||{},f=(v,u)=>v==null?"–":v+u;
-  const rows=[["Input → confirmed frame, median",f(l.p50," ms")],
-   ["Input → speculative preview, median",f(h.input_to_preview_ready_ms_p50," ms")],
-   ["Preview frames received",h.preview_frame_received??h.preview_frames_received],["Inputs with a preview",h.inputs_previewed],
-   ["Confirmed frame rate",f(h.fps," fps")],["Downstream bandwidth",f(h.kbit_per_s," kbit/s")]];
+  const rows=[["Input → on screen, median (last 30)",f(h.displayed_ms_p50," ms")],
+   ["Input → confirmed frame, median",f(l.p50," ms")],
+   ["Input → preview ready, median",f(h.input_to_preview_ready_ms_p50," ms")],
+   ["Previews actually shown",h.frames_shown?`${h.speculative_shown} of ${h.frames_shown} frames`:"–"],
+   ["Preview frames received (all branches)",h.preview_frames_received],
+   ["Downstream bandwidth",f(h.kbit_per_s," kbit/s")]];
   $("t_"+m).innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
 }
 function setup(h){
