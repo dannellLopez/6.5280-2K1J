@@ -12,6 +12,7 @@ h2{font-size:16px;margin:0 0 8px}.s{color:var(--mut);font-size:13px;margin-top:6
 label{font-size:14px}input[type=text]{width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
 button{padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--acc);color:#fff;font-size:15px;cursor:pointer}
 .pad{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.pad button{background:var(--card);color:var(--fg)}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px}td{padding:3px 0;border-top:1px solid var(--line)}td+td{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
 .ctl{display:flex;gap:16px;align-items:end;flex-wrap:wrap;margin:12px 0}
 </style></head><body>
 <h1>Cloud gaming: laggy vs. optimized</h1>
@@ -22,8 +23,8 @@ button{padding:8px 14px;border-radius:8px;border:1px solid var(--line);backgroun
  <button id="go">Connect</button>
 </div>
 <div class="row">
- <div class="card"><h2>Unoptimized (no speculation)</h2><canvas id="c_plain" width="240" height="160"></canvas><div class="s" id="s_plain">not connected</div></div>
- <div class="card"><h2>All optimizations</h2><canvas id="c_opt" width="240" height="160"></canvas><div class="s" id="s_opt">not connected</div></div>
+ <div class="card"><h2>Unoptimized (no speculation)</h2><canvas id="c_plain" width="240" height="160"></canvas><div class="s" id="s_plain">not connected</div><table id="t_plain"></table></div>
+ <div class="card"><h2>All optimizations</h2><canvas id="c_opt" width="240" height="160"></canvas><div class="s" id="s_opt">not connected</div><table id="t_opt"></table></div>
 </div>
 <div class="pad" id="pad"></div>
 <script>
@@ -40,12 +41,21 @@ function connect(){
     ws.onmessage=async e=>{
       if(typeof e.data==="string"){const h=JSON.parse(e.data);
         if(h.type==="busy")return setStatus(m,"server is full, try again shortly");
+        if(h.type==="stats")return showStats(m,h);
         if(h.type==="hello"){$("c_"+m).width=h.width;$("c_"+m).height=h.height;setup(h)}return}
       const bmp=await createImageBitmap(e.data);ctx.drawImage(bmp,0,0);bmp.close();stat[m].n++;
-      const now=performance.now();if(now-stat[m].t>1000){setStatus(m,`${stat[m].n} fps`);stat[m]={n:0,t:now}}};
+      const now=performance.now();if(now-stat[m].t>1000){setStatus(m,"connected");stat[m]={n:0,t:now}}};
     ws.onclose=()=>socks[m]===ws&&setStatus(m,"disconnected (5 min limit or server restart)");
     ws.onerror=()=>socks[m]===ws&&setStatus(m,"could not connect");
   });
+}
+function showStats(m,h){
+  const l=h.input_to_frame_ms||{},f=(v,u)=>v==null?"–":v+u;
+  const rows=[["Input → confirmed frame, median",f(l.p50," ms")],["Input → confirmed frame, 95th pct",f(l.p95," ms")],
+   ["Input → speculative preview, median",f(h.input_to_preview_ready_ms_p50," ms")],
+   ["Preview frames received",h.preview_frame_received??h.preview_frames_received],["Inputs with a preview",h.inputs_previewed],
+   ["Confirmed frame rate",f(h.fps," fps")],["Downstream bandwidth",f(h.kbit_per_s," kbit/s")]];
+  $("t_"+m).innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
 }
 function setup(h){
   keymap=new Map();const pad=$("pad");pad.innerHTML="";

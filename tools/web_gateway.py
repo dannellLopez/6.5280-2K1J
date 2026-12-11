@@ -97,7 +97,12 @@ async def play(ws, args):
                     if client.closed is not None and client.closed.is_set():
                         break
 
-            tasks = [asyncio.create_task(inputs()), asyncio.create_task(sampler()), asyncio.create_task(video())]
+            async def stats():
+                while not run.done():
+                    await asyncio.sleep(1)
+                    await ws.send(json.dumps({"type": "stats", **client.stats.summary()}))
+
+            tasks = [asyncio.create_task(stats()), asyncio.create_task(inputs()), asyncio.create_task(sampler()), asyncio.create_task(video())]
             try:
                 await asyncio.wait(tasks + [run], timeout=MAX_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             finally:
