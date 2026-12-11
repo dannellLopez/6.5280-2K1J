@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cloudpac: laggy vs optimized</title>
+<style>
+:root{--bg:#0e1116;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--line:#30363d;--acc:#58a6ff}
+@media (prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#59636e;--card:#f6f8fa;--line:#d1d9e0;--acc:#0969da}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif;padding:16px;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 4px}p{color:var(--mut);margin:4px 0 12px}
+.row{display:flex;gap:16px;flex-wrap:wrap}.card{flex:1 1 320px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+canvas{width:100%;image-rendering:pixelated;background:#000;border-radius:6px;aspect-ratio:3/2;display:block}
+h2{font-size:16px;margin:0 0 8px}.s{color:var(--mut);font-size:13px;margin-top:6px}
+label{font-size:14px}input[type=text]{width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--acc);color:#fff;font-size:15px;cursor:pointer}
+.pad{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.pad button{background:var(--card);color:var(--fg)}
+.ctl{display:flex;gap:16px;align-items:end;flex-wrap:wrap;margin:12px 0}
+</style></head><body>
+<h1>Cloud gaming: laggy vs. optimized</h1>
+<p>Same game, same keys, same simulated network. Left streams frames only; right adds speculative previews and prediction. Click the page, then use arrow keys / WASD.</p>
+<div class="ctl">
+ <div style="flex:1 1 260px"><label>Server (wss://…)<br><input id="srv" type="text" placeholder="wss://your-tunnel.trycloudflare.com"></label></div>
+ <div><label>Simulated network delay (one way): <b id="dv">60</b> ms<br><input id="delay" type="range" min="0" max="150" value="60"></label></div>
+ <button id="go">Connect</button>
+</div>
+<div class="row">
+ <div class="card"><h2>Unoptimized (no speculation)</h2><canvas id="c_plain" width="240" height="160"></canvas><div class="s" id="s_plain">not connected</div></div>
+ <div class="card"><h2>All optimizations</h2><canvas id="c_opt" width="240" height="160"></canvas><div class="s" id="s_opt">not connected</div></div>
+</div>
+<div class="pad" id="pad"></div>
+<script>
+const MODES=["plain","opt"],socks={},stat={},buttons={};let held=new Set(),keymap=new Map();
+const q=new URLSearchParams(location.search),$=id=>document.getElementById(id);
+$("srv").value=q.get("server")||localStorage.srv||"";$("delay").oninput=e=>$("dv").textContent=e.target.value;
+function setStatus(m,t){$("s_"+m).textContent=t}
+function connect(){
+  localStorage.srv=$("srv").value;const base=$("srv").value.replace(/\/$/,"");
+  MODES.forEach(m=>{
+    if(socks[m])socks[m].close();
+    const ws=new WebSocket(`${base}/?mode=${m}&delay=${$("delay").value}`);ws.binaryType="blob";socks[m]=ws;
+    const ctx=$("c_"+m).getContext("2d");stat[m]={n:0,t:performance.now()};setStatus(m,"connecting…");
+    ws.onmessage=async e=>{
+      if(typeof e.data==="string"){const h=JSON.parse(e.data);
+        if(h.type==="busy")return setStatus(m,"server is full, try again shortly");
+        if(h.type==="hello"){$("c_"+m).width=h.width;$("c_"+m).height=h.height;setup(h)}return}
+      const bmp=await createImageBitmap(e.data);ctx.drawImage(bmp,0,0);bmp.close();stat[m].n++;
+      const now=performance.now();if(now-stat[m].t>1000){setStatus(m,`${stat[m].n} fps`);stat[m]={n:0,t:now}}};
+    ws.onclose=()=>setStatus(m,"disconnected (5 min limit or server restart)");
+    ws.onerror=()=>setStatus(m,"could not connect");
+  });
+}
+function setup(h){
+  keymap=new Map();const pad=$("pad");pad.innerHTML="";
+  const arrows={up:["arrowup","w"],down:["arrowdown","s"],left:["arrowleft","a"],right:["arrowright","d"]};
+  h.buttons.forEach(b=>{
+    const l=b.label.toLowerCase();(arrows[l]||[]).concat(b.keys.map(k=>k.toLowerCase())).forEach(k=>keymap.set(k,b.id));
+    if(l==="start")keymap.set("enter",b.id);
+    const el=document.createElement("button");el.textContent=b.label;
+    const on=()=>{held.add(b.id);send()},off=()=>{held.delete(b.id);send()};
+    el.onpointerdown=on;el.onpointerup=off;el.onpointerleave=()=>{if(held.has(b.id))off()};pad.append(el)});
+}
+function send(){const m=JSON.stringify({held:[...held]});MODES.forEach(k=>{if(socks[k]&&socks[k].readyState===1)socks[k].send(m)})}
+addEventListener("keydown",e=>{const id=keymap.get(e.key.toLowerCase());if(id!==undefined){e.preventDefault();if(!held.has(id)){held.add(id);send()}}});
+addEventListener("keyup",e=>{const id=keymap.get(e.key.toLowerCase());if(id!==undefined&&held.delete(id))send()});
+$("go").onclick=connect;if(q.get("server"))connect();
+</script></body></html>
