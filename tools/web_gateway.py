@@ -11,6 +11,7 @@ identically to every mode, so the comparison is controlled.
 import argparse
 import asyncio
 import json
+import statistics
 import time
 from io import BytesIO
 from urllib.parse import parse_qs, urlparse
@@ -60,6 +61,8 @@ async def play(ws, args):
             valid = {b.id for b in controls.buttons}
             held = frozenset()
             edges = [set(), set()]  # pressed, released since the last sample
+            waiting = {}            # input seq -> time, for inputs that changed the held buttons
+            shown = {"lat": [], "spec": 0, "frames": 0}
 
             async def inputs():
                 nonlocal held
@@ -83,6 +86,8 @@ async def play(ws, args):
                     pressed, released = tuple(edges[0]), tuple(edges[1])
                     edges[0].clear(); edges[1].clear()
                     client.send_buttons(tuple(sorted(held)), pressed=pressed, released=released)
+                    if pressed or released:
+                        waiting[client._seq] = time.monotonic()
 
             async def video():
                 drawn, dt = None, 1.0 / float(params.get("display_fps", params.get("fps", 60)))
@@ -93,6 +98,11 @@ async def play(ws, args):
                     latest = client._playout.next_frame()
                     if latest and latest[0] is not drawn:
                         drawn = latest[0]
+                        now = time.monotonic()
+                        shown["frames"] += 1
+                        shown["spec"] += bool(drawn.speculative)
+                        for seq in [q for q in waiting if q <= drawn.input_seq]:
+                            shown["lat"].append((now - waiting.pop(seq)) * 1000)
                         await ws.send(png(latest[1]))
                     if client.closed is not None and client.closed.is_set():
                         break
@@ -100,7 +110,11 @@ async def play(ws, args):
             async def stats():
                 while not run.done():
                     await asyncio.sleep(1)
-                    await ws.send(json.dumps({"type": "stats", **client.stats.summary()}))
+                    await ws.send(json.dumps({
+                        "type": "stats", **client.stats.summary(),
+                        "displayed_ms_p50": round(statistics.median(shown["lat"][-30:]), 1) if shown["lat"] else None,
+                        "displayed_inputs": len(shown["lat"]),
+                        "speculative_shown": shown["spec"], "frames_shown": shown["frames"]}))
 
             tasks = [asyncio.create_task(stats()), asyncio.create_task(inputs()), asyncio.create_task(sampler()), asyncio.create_task(video())]
             try:
